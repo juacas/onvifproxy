@@ -12,12 +12,14 @@ cameras:
     go2rtc_stream: "c211"
     go2rtc_webrtc_host: "10.0.0.253"
     go2rtc_webrtc_port: 8555
+    fov_absolute:
+      pan_units_per_fov: -0.3722850000000001
+      tilt_units_per_fov: 3.50502
     ptz_limits:
-      pan_min: 0.200621
-      pan_max: 0.298862
-      tilt_min: -0.263819
+      pan_min: 0.209928
+      pan_max: 0.209928
+      tilt_min: 0.140704
       tilt_max: 1.0
-
   c210:
     proxy_port: 8210
     ip: "c210.local"      # Ajusta a la IP real de tu Tapo C210
