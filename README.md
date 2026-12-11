@@ -29,11 +29,29 @@ ONVIF Proxy acts as an **intelligent middleware** that:
 4. **Provides web-based calibration tools** for precise motor speed and rotation measurements
 5. **Enables true autotracking** by making TAPO cameras appear as standard ONVIF PTZ devices
 
+## 🏗️ Architecture
+
+```mermaid
+flowchart LR
+    Frigate["Frigate<br/>Autotracking + video"] -->|"ONVIF SOAP / PTZ"| Proxy["ONVIF FOV Proxy<br/>FastAPI + Uvicorn<br/>one endpoint per camera"]
+    Camera["TAPO camera<br/>ONVIF / PTZ"] -->|"RTSP video"| Frigate
+    Proxy -->|"forwarded and emulated ONVIF"| Camera
+    Config[("cameras.yaml")] -->|"camera addresses and settings"| Proxy
+    Proxy --- Math["fov_math.py<br/>FOV and movement"]
+    Proxy --- Security["onvif_security.py<br/>WS-Security"]
+    Browser["Browser"] -->|"calibration page and controls"| Proxy
+    Proxy -->|"snapshot_url"| Snapshot["Snapshot source<br/>(e.g. Frigate)"]
+    Proxy -->|"WebRTC signaling via go2rtc"| Go2RTC["go2rtc"]
+```
+
+The proxy serves each configured camera on its own port. Frigate sends PTZ/ONVIF
+requests to that endpoint, and the proxy applies FOV handling before forwarding
+requests to the camera. The browser-based calibration UI is served by the proxy.
+
 ## 🚀 Features
 
 - ✨ **Full ONVIF PTZ Emulation** - Complete PTZ protocol support for Frigate autotracking
 - 📊 **Automatic FOV Calibration** - Web interface to calibrate pan/tilt speeds and field of view
-- 🎯 **Optical Calibration** - ML-based calibration using fixed reference points
 - 🔒 **Secure Authentication** - WS-Security SOAP authentication with credential protection
 - 🐳 **Docker Ready** - Pre-configured Docker & Docker Compose setup
 - 🔧 **Sequential Axis Support** - Handles cameras that can't move pan and tilt simultaneously
@@ -48,10 +66,15 @@ ONVIF Proxy acts as an **intelligent middleware** that:
 - **Network connectivity** between proxy host and camera
 - **Frigate** (for autotracking feature)
 
-### Optional Dependencies
+### VS Code Dev Container
 
-- **NumPy, SciPy** - For optical calibration features
-- **PyYAML** - For camera configuration
+Open the repository in VS Code and select **Dev Containers: Reopen in Container**.
+The development image includes Python 3.12, Git, and an SSH client. The container
+creates `.venv` and installs `requirements.txt` automatically. If the repository
+is already open in a container, select **Dev Containers: Rebuild Container** to
+apply image changes.
+Use the **ONVIFProxy: ejecutar onvif_fov_proxy.py** launch configuration to run
+or debug the proxy. The container forwards ports 8210 and 8211.
 
 ## 🔗 Integration with Frigate
 
@@ -103,15 +126,23 @@ The proxy will be available at:
 ### Option 2: Manual Python Installation
 
 ```bash
-# Install dependencies
-pip install fastapi uvicorn httpx pyyaml scipy ruamel.yaml
+# Create and activate an isolated environment
+python3 -m venv .venv
+source .venv/bin/activate
+
+# Install all declared dependencies into that environment
+python -m pip install -r requirements.txt
 
 # Configure your cameras
 # Edit cameras.yaml with your camera details
 
 # Run the proxy
-python3 onvif_fov_proxy.py
+python onvif_fov_proxy.py
 ```
+
+If Python reports `ModuleNotFoundError` for a declared package such as `httpx`,
+install requirements using the same interpreter that runs the proxy:
+`python -m pip install -r requirements.txt`.
 
 ## ⚙️ Configuration
 
@@ -209,10 +240,7 @@ Each camera needs precise calibration to provide accurate autotracking:
 
 1. **Open the web calibration interface**: `http://localhost:8210/calibration`
    The live view uses the configured go2rtc stream over WebRTC; click the video
-   to move that point toward the center. Optical calibration freezes a frame
-   from this same live view so you can mark a fixed point without moving the
-   camera; after marking or cancelling, the live view returns. A connected
-   stream is required for optical samples. Before/after comparisons still use
+   to move that point toward the center. Before/after movement comparisons use
    `snapshot_url`.
 2. **Manual Calibration**:
    - Send a single-axis movement for 0.5 seconds
@@ -275,19 +303,18 @@ enabled, FOV movements require calibrated scales and reliable generic ONVIF
    and offers **Guardar escalas medidas**. Saving persists `fov_absolute` in
    `cameras.yaml` and applies it immediately. FOV requests are rejected until
    both scales are available.
-3. Alternatively, use the absolute position form to collect optical samples and
-   press **Guardar escalas FOV para límites** after calculating the optical fit.
-   The optical estimate assumes linear ONVIF coordinates. Both methods assume
-   positive velocity increases position. Recalibrate after changing camera,
-   profile, zoom, lens, timing, or speed, and test small movements cautiously.
+3. The measured scales include the sign of the position change, so a negative
+   scale means positive movement decreases the reported coordinate. Recalibrate
+   after changing camera, profile, zoom, timing, or speed, and test small
+   movements cautiously.
 
-The UI saves the following optional values, in generic ONVIF position units per
+The UI saves the following optional values, in reported ONVIF position units per
 full FOV. The quick method estimates each as the observed position change
-divided by 0.1; the optical method divides angular FOV by axis scale:
+divided by 0.1:
 
 ```yaml
 fov_absolute:
-  pan_units_per_fov: 0.3  # Example only; measure for your camera
+  pan_units_per_fov: -0.3  # Example only; sign follows the measured direction
   tilt_units_per_fov: 0.2
 ```
 
@@ -468,7 +495,6 @@ calibration interface has no authentication and belongs on a trusted network.
 
 - Increase `pan_seconds` and `tilt_seconds` until diagonal motion looks natural
 - Enable `sequential_axes: true` if simultaneous movement causes issues
-- Use optical calibration for more precise results
 
 ### Web UI Snapshot Not Updating
 

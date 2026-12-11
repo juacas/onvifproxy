@@ -1,0 +1,18 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "ONVIFProxy: ejecutar onvif_fov_proxy.py",
+      "type": "debugpy",
+      "request": "launch",
+      "program": "${workspaceFolder}/onvif_fov_proxy.py",
+      "cwd": "${workspaceFolder}",
+      "console": "integratedTerminal",
+      "justMyCode": false,
+      "env": {
+        "CONFIG_PATH": "${workspaceFolder}/cameras.yaml",
+        "LOG_LEVEL": "DEBUG"
+      }
+    }
+  ]
+}

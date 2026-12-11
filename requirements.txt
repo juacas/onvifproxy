@@ -1,0 +1,5 @@
+fastapi
+httpx
+PyYAML
+ruamel.yaml
+uvicorn

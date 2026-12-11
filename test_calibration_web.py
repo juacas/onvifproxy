@@ -164,6 +164,29 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(f"{PTZ}/Stop", self.call_headers[4]["content-type"])
                 self.assertNotIn("fov_absolute", config)
 
+    async def test_measure_fov_accepts_reversed_increment_and_non_generic_space(self):
+        space = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionSpace"
+
+        def position(pan):
+            return (f'<tt:Position><tt:PanTilt x="{pan}" y="-1.000000" '
+                    f'space="{space}"/></tt:Position>')
+
+        self.status_positions = [position("0.115324")] * 3 + [position("0.075862")] * 3
+        with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+             patch.object(proxy.asyncio, "sleep", return_value=None):
+            response = await self.client.post("/calibration/measure-fov", json={
+                "username": "u", "password": "p", "axis": "pan",
+                "direction": 1, "confirm_unbounded": True,
+            })
+
+        self.assertEqual(response.status_code, 200, response.text)
+        result = response.json()
+        self.assertAlmostEqual(result["delta"], -0.039462)
+        self.assertAlmostEqual(result["units_per_fov"], -0.39462)
+        velocity = next(call[1].find(f".//{{{SCHEMA}}}PanTilt")
+                        for call in self.calls if call[0] == "ContinuousMove")
+        self.assertEqual(float(velocity.get("x")), 0.8)
+
     async def test_measure_fov_requires_explicit_confirmation_and_valid_input(self):
         for values in (
             {"axis": "pan", "direction": 1},
@@ -240,7 +263,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
     async def test_measure_fov_rejects_unstable_or_zero_displacement(self):
         def position(pan):
             return f'<tt:Position><tt:PanTilt x="{pan}" y="0"/></tt:Position>'
-        for after in ((0.1,) * 17, (0.12, 0.13) * 9, (0.08,) * 3):
+        for after in ((0.1,) * 17, (0.12, 0.13) * 9):
             self.calls.clear()
             self.status_positions = [position(0.1)] * 3 + [position(value) for value in after]
             with patch.object(proxy.httpx, "AsyncClient", self.fake), \
@@ -481,6 +504,14 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                     saved = path.read_text(encoding="utf-8")
                     self.assertIn("# keep", saved)
                     self.assertEqual(proxy.yaml.safe_load(saved)["cameras"]["test"]["fov_absolute"], scales)
+                    scales = {"pan_units_per_fov": -0.3, "tilt_units_per_fov": 0.2}
+                    response = await client.post("/calibration/fov-absolute", json={
+                        "username": "u", "password": "p", "fov_absolute": scales,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(config["fov_absolute"], scales)
+                    saved = path.read_text(encoding="utf-8")
+                    self.assertEqual(proxy.yaml.safe_load(saved)["cameras"]["test"]["fov_absolute"], scales)
                     invalid = await client.post("/calibration/fov-absolute", json={
                         "username": "u", "password": "p",
                         "fov_absolute": {"pan_units_per_fov": 0, "tilt_units_per_fov": 1},
@@ -489,7 +520,9 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                     with patch.object(proxy, "save_camera_setting", side_effect=OSError("read-only")):
                         failed = await client.post("/calibration/fov-absolute", json={
                             "username": "u", "password": "p",
-                            "fov_absolute": {"pan_units_per_fov": 0.4, "tilt_units_per_fov": 0.5},
+                            "fov_absolute": {
+                                "pan_units_per_fov": 0.4, "tilt_units_per_fov": 0.5,
+                            },
                         })
                     self.assertEqual(failed.status_code, 503)
                     self.assertEqual(config["fov_absolute"], scales)
@@ -506,7 +539,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                     "username": "u", "password": "p", "x": -0.1, "y": -0.5,
                 })
         self.assertEqual(response.status_code, 409)
-        self.assertIn("calibración óptica", response.json()["detail"])
+        self.assertIn("medición rápida", response.json()["detail"])
         self.assertEqual([call[0] for call in self.calls], ["snapshot"])
 
     async def test_limited_camera_keeps_reported_move_status(self):
@@ -565,26 +598,13 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(len(self.calls), 1)
 
-    async def test_optical_calibration_endpoint(self):
-        samples = [{"pan": 0.1}]
-        with patch("optical_calibration.fit_optical_calibration",
-                   return_value={"horizontal_fov_degrees": 80, "samples": 1}) as fit:
-            response = await self.client.post("/calibration/optical", json={"samples": samples})
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json()["horizontal_fov_degrees"], 80)
-        fit.assert_called_once_with(samples)
-        self.assertEqual(self.calls, [])
-
-    async def test_optical_calibration_rejects_bad_samples(self):
-        response = await self.client.post("/calibration/optical", json={"samples": []})
-        self.assertEqual(response.status_code, 400)
-        self.assertIn("8", response.json()["detail"])
-        self.assertEqual(self.calls, [])
-
     async def test_page_and_snapshot(self):
         page = await self.client.get("/calibration")
         self.assertEqual(page.status_code, 200)
         self.assertIn("Calibración PTZ", page.text)
+        self.assertIn("Medición rápida de escalas FOV", page.text)
+        self.assertNotIn("calibración óptica", page.text.lower())
+        self.assertNotIn("/calibration/optical", {route.path for route in self.app.routes})
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
             image = await self.client.get("/calibration/snapshot")
         self.assertEqual(image.status_code, 200)

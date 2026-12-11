@@ -189,6 +189,21 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").get("y"), "0.8")
         self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").get("x"), "0.8")
 
+    async def test_reversed_position_direction_clamps_towards_lower_bound(self):
+        body = RELATIVE_MOVE.replace('x="-0.1" y="-0.5"', 'x="0.5" y="0"')
+        bodies, durations = [], []
+        response, requests = await self.perform_limited_request(
+            body, [(-0.4, 0)], bodies=bodies, durations=durations,
+            scale={
+                "pan_units_per_fov": -1.0, "tilt_units_per_fov": 1.0,
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop"])
+        self.assertAlmostEqual(durations[0], 0.16)
+        velocity = bodies[1].find(f".//{{{SCHEMA}}}PanTilt")
+        self.assertEqual(float(velocity.get("x")), 0.8)
+        self.assertEqual(float(velocity.get("y")), 0)
+
     async def test_outside_limits_only_allows_motion_towards_area(self):
         bounds = {"pan_min": -0.021084, "pan_max": 0.391615,
                   "tilt_min": -1.0, "tilt_max": -0.742643}

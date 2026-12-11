@@ -12,7 +12,6 @@ services:
       - ./calibrate_ptz.py:/app/calibrate_ptz.py:ro
       - ./fov_math.py:/app/fov_math.py:ro
       - ./onvif_security.py:/app/onvif_security.py:ro
-      - ./optical_calibration.py:/app/optical_calibration.py:ro
       - ./calibration.html:/app/calibration.html:ro
     environment:
       - CONFIG_PATH=/app/config/cameras.yaml

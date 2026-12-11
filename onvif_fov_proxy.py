@@ -1,6 +1,5 @@
 import asyncio
 import base64
-import fcntl
 import io
 import ipaddress
 import logging
@@ -31,6 +30,8 @@ logging.basicConfig(
 logger = logging.getLogger("onvif-fov-proxy")
 
 CONFIG_PATH = os.getenv("CONFIG_PATH", "/app/config/cameras.yaml")
+if CONFIG_PATH == "/app/config/cameras.yaml" and not Path(CONFIG_PATH).exists():
+    CONFIG_PATH = str(Path(__file__).with_name("cameras.yaml"))
 SOAP_NS = "http://www.w3.org/2003/05/soap-envelope"
 SOAP11_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 PTZ_NS = "http://www.onvif.org/ver20/ptz/wsdl"
@@ -110,8 +111,8 @@ def validate_fov_absolute(value):
     if not isinstance(value, dict) or set(value) != set(keys):
         raise ValueError("Configura pan_units_per_fov y tilt_units_per_fov.")
     if any(isinstance(value[k], bool) or not isinstance(value[k], (int, float))
-           or not math.isfinite(value[k]) or value[k] <= 0 for k in keys):
-        raise ValueError("Las escalas FOV deben ser números finitos mayores que cero.")
+           or not math.isfinite(value[k]) or value[k] == 0 for k in keys):
+        raise ValueError("Las escalas FOV deben ser números finitos distintos de cero.")
     return {key: float(value[key]) for key in keys}
 
 
@@ -119,7 +120,15 @@ def save_camera_setting(cam_name, key, value):
     yaml_editor = YAML()
     yaml_editor.preserve_quotes = True
     with open(CONFIG_PATH, "r+", encoding="utf-8") as file:
-        fcntl.flock(file.fileno(), fcntl.LOCK_EX)
+        if os.name == "nt":
+            import msvcrt
+
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX)
         original = file.read()
         data = yaml_editor.load(original)
         if (not isinstance(data, dict) or not isinstance(data.get("cameras"), dict)
@@ -158,9 +167,6 @@ def parse_position(root):
     try:
         if pan_tilt is None:
             raise ValueError("PanTilt ausente")
-        space = pan_tilt.get("space")
-        if space and space != "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace":
-            raise ValueError("espacio PanTilt no genérico")
         pan, tilt = float(pan_tilt.attrib["x"]), float(pan_tilt.attrib["y"])
         if not math.isfinite(pan) or not math.isfinite(tilt):
             raise ValueError("coordenadas no finitas")
@@ -191,11 +197,14 @@ def clamp_position(pan, tilt, limits):
 
 def clamp_fov_displacement(dx, dy, position, limits, scale):
     def clamp_axis(delta, current, low, high, units_per_fov):
-        if delta > 0:
-            return min(delta, max(0.0, (high - current) / units_per_fov))
-        if delta < 0:
-            return max(delta, min(0.0, (low - current) / units_per_fov))
-        return 0.0
+        position_delta = delta * units_per_fov
+        if position_delta > 0:
+            maximum = max(0.0, (high - current) / abs(units_per_fov))
+        elif position_delta < 0:
+            maximum = max(0.0, (current - low) / abs(units_per_fov))
+        else:
+            return 0.0
+        return math.copysign(min(abs(delta), maximum), delta)
 
     return (
         clamp_axis(dx, position[0], limits["pan_min"], limits["pan_max"], scale["pan_units_per_fov"]),
@@ -548,7 +557,7 @@ def create_camera_app(cam_name: str, cfg: dict) -> FastAPI:
                 except ValueError as exc:
                     raise LimitError(
                         "El movimiento FOV con límites requiere escalas FOV: "
-                        "usa la medición rápida o la calibración óptica y guarda las escalas; "
+                        "usa la medición rápida y guarda las escalas; "
                         "pan_seconds, tilt_seconds y speed no definen la escala de posición."
                     ) from exc
                 if abs(dx) <= 0.01 and abs(dy) <= 0.01:
@@ -891,10 +900,10 @@ def create_camera_app(cam_name: str, cfg: dict) -> FastAPI:
                     if movement_interrupted.is_set():
                         raise LimitError("Se solicitó Stop durante la medición.")
                     delta = after[index] - before[index]
-                    if (not math.isfinite(delta) or delta * direction <= 0.002
+                    if (not math.isfinite(delta) or abs(delta) <= 0.002
                             or abs(after[1 - index] - before[1 - index]) > 0.002):
                         raise LimitError(
-                            "El desplazamiento tiene signo contrario o cambió el otro eje. "
+                            "El desplazamiento del eje medido es insuficiente o cambió el otro eje. "
                             f"Antes: pan {before[0]:.6f}, tilt {before[1]:.6f}; "
                             f"después: pan {after[0]:.6f}, tilt {after[1]:.6f}."
                         )
@@ -907,7 +916,7 @@ def create_camera_app(cam_name: str, cfg: dict) -> FastAPI:
             "axis": axis, "fraction": fraction,
             "before": {"pan": before[0], "tilt": before[1], "move_status": before_status},
             "after": {"pan": after[0], "tilt": after[1], "move_status": after_status}, "delta": delta,
-            "units_per_fov": abs(delta) / abs(fraction),
+            "units_per_fov": delta / fraction,
             "velocity": vx if axis == "pan" else vy, "duration": duration,
         }
 
@@ -975,27 +984,6 @@ def create_camera_app(cam_name: str, cfg: dict) -> FastAPI:
                 raise HTTPException(503, "No se pudieron guardar las escalas FOV en cameras.yaml.") from exc
             cfg["fov_absolute"] = scale
         return {"fov_absolute": scale}
-
-    @app.post("/calibration/optical")
-    async def calibration_optical(request: Request):
-        check_calibration_origin(request)
-        if request.headers.get("content-type", "").split(";", 1)[0].strip().lower() != "application/json":
-            raise HTTPException(415, "Se requiere application/json.")
-        try:
-            data = await request.json()
-        except ValueError as exc:
-            raise HTTPException(400, "JSON inválido.") from exc
-        if not isinstance(data, dict):
-            raise HTTPException(400, "La petición debe ser un objeto JSON.")
-        try:
-            from optical_calibration import fit_optical_calibration
-        except ImportError as exc:
-            logger.exception("[%s] Dependencia de calibración óptica no disponible", cam_name)
-            raise HTTPException(503, "Reconstruye la imagen Docker para instalar las dependencias de calibración óptica.") from exc
-        try:
-            return await run_in_threadpool(fit_optical_calibration, data.get("samples"))
-        except ValueError as exc:
-            raise HTTPException(400, str(exc)) from exc
 
     @app.post("/calibration/absolute")
     async def calibration_absolute(request: Request):
