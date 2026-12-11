@@ -85,6 +85,10 @@ cameras:
     speed: 0.8                # Motor speed (0.1 to 1.0)
     sequential_axes: false    # Set to true if camera can't do diagonal moves
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
+    go2rtc_url: "http://frigate.local:1984"
+    go2rtc_stream: "c210"
+    go2rtc_webrtc_host: "192.168.1.10"  # Optional: Frigate's LAN IP
+    go2rtc_webrtc_port: 8555
 ```
 
 3. Start the proxy:
@@ -100,7 +104,7 @@ The proxy will be available at:
 
 ```bash
 # Install dependencies
-pip install -r requirements.txt
+pip install fastapi uvicorn httpx pyyaml scipy ruamel.yaml
 
 # Configure your cameras
 # Edit cameras.yaml with your camera details
@@ -204,6 +208,12 @@ If the camera overshoots or undershoots:
 Each camera needs precise calibration to provide accurate autotracking:
 
 1. **Open the web calibration interface**: `http://localhost:8210/calibration`
+   The live view uses the configured go2rtc stream over WebRTC; click the video
+   to move that point toward the center. Optical calibration freezes a frame
+   from this same live view so you can mark a fixed point without moving the
+   camera; after marking or cancelling, the live view returns. A connected
+   stream is required for optical samples. Before/after comparisons still use
+   `snapshot_url`.
 2. **Manual Calibration**:
    - Send a single-axis movement for 0.5 seconds
    - Measure what fraction of the video width/height the camera panned/tilted
@@ -217,6 +227,94 @@ cameras:
     tilt_seconds: 1.7  # Adjust based on calibration
     speed: 0.8
 ```
+
+### PTZ movement limits
+
+1. Rebuild and recreate the proxy after updating: `docker compose up -d --build --force-recreate`.
+   The compose configuration mounts `cameras.yaml` writable so the web UI can save limits.
+2. Disable autotracking, enter the ONVIF credentials and profile in the calibration UI,
+   and wait for the camera to stop. Move to the bottom-left corner and press
+   **BottomLeft**; move to the top-right corner and press **TopRight**.
+3. Check both captured positions and press **Guardar límites**. Equal values fix
+   an axis at that position; cameras with reversed axes are supported. The limits
+   are saved together and applied immediately. To redefine a wider area, first
+   use **Desactivar límites**.
+
+The resulting camera entry contains:
+
+```yaml
+ptz_limits:
+  pan_min: -0.5
+  pan_max: 0.5
+  tilt_min: -0.3
+  tilt_max: 0.4
+```
+
+These are optional, absolute ONVIF coordinates from the camera's generic
+pan/tilt position space; omit `ptz_limits` to retain the previous behavior.
+Keep the camera and profile fixed when capturing and using them. With limits
+enabled, FOV movements require calibrated scales and reliable generic ONVIF
+`GetStatus` positions:
+
+1. Disable autotracking and center the camera. Under **Medición rápida de
+   escalas FOV**, choose a safe direction and measure each axis. Each confirmed
+   pulse is 0.1 FOV at the configured speed and duration; the UI displays the
+   ONVIF positions and measured displacement. **These pulses bypass PTZ limits**,
+   and a delayed `Stop` can cause a much larger movement. Do not use them where
+   an unexpected movement could cause harm or compromise privacy. The position
+   panel shows the camera's own `MoveStatus`, which some devices report
+   incorrectly. If you have visually verified the camera is stopped and its
+   reported state is wrong, you can explicitly ignore it for measurement. Three
+   position readings must still be stable before and after each pulse. After
+   `Stop`, the proxy waits up to eight seconds for a changed, stable position;
+   transient `GetStatus` connection errors are retried. Stable readings do not
+   guarantee that the motor has stopped or that the camera has reported its
+   final position. A failed measurement may still have moved the camera.
+2. Optionally repeat in both directions. The UI retains the largest successful
+   measurement per axis, multiplies it by an approximate safety factor of 1.5,
+   and offers **Guardar escalas medidas**. Saving persists `fov_absolute` in
+   `cameras.yaml` and applies it immediately. FOV requests are rejected until
+   both scales are available.
+3. Alternatively, use the absolute position form to collect optical samples and
+   press **Guardar escalas FOV para límites** after calculating the optical fit.
+   The optical estimate assumes linear ONVIF coordinates. Both methods assume
+   positive velocity increases position. Recalibrate after changing camera,
+   profile, zoom, lens, timing, or speed, and test small movements cautiously.
+
+The UI saves the following optional values, in generic ONVIF position units per
+full FOV. The quick method estimates each as the observed position change
+divided by 0.1; the optical method divides angular FOV by axis scale:
+
+```yaml
+fov_absolute:
+  pan_units_per_fov: 0.3  # Example only; measure for your camera
+  tilt_units_per_fov: 0.2
+```
+
+`pan_seconds`, `tilt_seconds`, and `speed` remain the settings for the
+continuous-move duration and velocity. ONVIF generic speed is normalized, not
+position units per second, so those three values alone do not determine the
+position units per FOV needed to calculate the saturation.
+
+For each FOV request the proxy reads the current position and uses these scales
+to saturate each requested axis before sending the normal timed
+`ContinuousMove` and `Stop` commands. `sequential_axes` applies as before.
+If the position or scales cannot be read, the movement is rejected. If an axis
+starts outside its limits, movement further out is blocked, but movement toward
+the permitted area is allowed even if it is too short to reach that area. Direct
+`ContinuousMove`, `GotoPreset`, `GotoHomePosition` and
+`GeoMove` commands are rejected because the proxy cannot bound them.
+Signed ONVIF absolute moves that would require rewriting are also rejected.
+
+**These are software limits, not physical stops:** saturation estimates the
+destination from the calibration. Inaccurate scales, motor speed, delayed
+`ContinuousMove`/`Stop` responses, motor inertia, or unreliable positions can
+make the camera overshoot. The proxy cannot guarantee containment, including
+when the camera starts outside the configured area.
+They do not constrain other clients connecting directly to the camera. Do not
+rely on them for safety or privacy; use native camera limits or physical measures.
+Only one process should write the configuration at a time; stop external edits
+while saving through the UI.
 
 ## 🧪 Testing & Diagnostics
 
@@ -323,8 +421,22 @@ cameras:
     
     # Optional: Web Calibration Interface
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
+    go2rtc_url: "http://frigate.local:1984"  # go2rtc API reachable from the proxy
+    go2rtc_stream: "c210"                     # Existing go2rtc stream name
+    go2rtc_webrtc_host: "192.168.1.10"       # Optional extra UDP candidate, reachable by browser
+    go2rtc_webrtc_port: 8555
     ptz_path: "/onvif/service"   # ONVIF service path on camera
 ```
+
+Configure the stream in Frigate's go2rtc first. The proxy uses `go2rtc_url`
+for WebRTC signaling; the browser connects to the WebRTC candidates advertised
+by go2rtc. Set Frigate's `go2rtc.webrtc.candidates` and expose port 8555 TCP/UDP
+as needed for the browser's network. Alternatively, `go2rtc_webrtc_host` may
+specify the actual IP (not hostname) reachable by the browser and
+`go2rtc_webrtc_port` its UDP port (default 8555); this adds a candidate without
+changing Frigate. The browser must support the stream's
+video codec. No camera credentials are required in these settings. The
+calibration interface has no authentication and belongs on a trusted network.
 
 ## 🛠️ Troubleshooting
 
@@ -363,6 +475,12 @@ cameras:
 - Verify `snapshot_url` is accessible from inside the Docker container
 - Check Frigate snapshots endpoint is working: curl the `snapshot_url`
 - Ensure camera credentials are correct
+
+### Web UI Live View Not Working
+
+- Check `go2rtc_url` is reachable from the proxy and `go2rtc_stream` exists.
+- Check the advertised WebRTC candidates and port 8555 are reachable by the browser.
+- Confirm the stream's video codec is supported by the browser, then reconnect.
 
 ## 📚 Detailed Documentation
 

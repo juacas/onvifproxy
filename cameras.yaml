@@ -8,11 +8,30 @@ cameras:
     speed: 0.8                # Velocidad del motor (0.1 a 1.0)
     sequential_axes: true     # La C211 no ejecuta pan y tilt simultáneamente
     snapshot_url: "http://frigate.local:5000/api/c211/latest.jpg"
-
+    go2rtc_url: "http://frigate.local:1984"
+    go2rtc_stream: "c211"
+    go2rtc_webrtc_host: "10.0.0.253"
+    go2rtc_webrtc_port: 8555
+    ptz_limits:
+      pan_min: 0.200621
+      pan_max: 0.298862
+      tilt_min: -0.263819
+      tilt_max: 1.0
   c210:
     proxy_port: 8210
     ip: "c210.local"      # Ajusta a la IP real de tu Tapo C210
     onvif_port: 2020
-    pan_seconds: 1.7
-    tilt_seconds: 1.7
+    pan_seconds: 1.1
+    tilt_seconds: 1.0
     speed: 0.8
+    sequential_axes: true     # La C210 no ejecuta pan y tilt simult  neamente
+    snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
+    go2rtc_url: "http://frigate.local:1984"
+    go2rtc_stream: "c210"
+    go2rtc_webrtc_host: "10.0.0.253"
+    go2rtc_webrtc_port: 8555
+    ptz_limits:
+      pan_min: -0.091162
+      pan_max: 0.334421
+      tilt_min: -1.0
+      tilt_max: -0.898336
