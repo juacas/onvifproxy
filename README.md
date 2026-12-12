@@ -110,7 +110,7 @@ cameras:
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
     go2rtc_url: "http://frigate.local:1984"
     go2rtc_stream: "c210"
-    go2rtc_webrtc_host: "192.168.1.10"  # Optional: Frigate's LAN IP
+    go2rtc_webrtc_host: "frigate.local"  # Optional: Frigate's LAN host or IP
     go2rtc_webrtc_port: 8555
 ```
 
@@ -234,14 +234,28 @@ If the camera overshoots or undershoots:
 
 **💡 Pro tip**: Change values in **0.1 second increments** for fine adjustments. The current calibration is visible in the proxy logs if needed.
 
+## ONVIF PTZ commands
+
+| Command | How the proxy handles it |
+| --- | --- |
+| `ContinuousMove` | Frigate's directional buttons send a pan/tilt velocity and then `Stop`. Without `ptz_limits`, the proxy forwards the request to the camera. With limits, it reads `GetStatus` and uses the signed FOV scales to cap the velocity and the time available before reaching an edge. It sends a pulse of up to 250 ms, shortened by the requested timeout and the available travel, and sends `Stop` at the end. An incoming `Stop` can interrupt the pulse or cancel a move while its position is still being checked. |
+| `RelativeMove` | Frigate uses a relative FOV translation for click-to-center and autotracking. The proxy advertises `TranslationSpaceFov` and treats the PanTilt translation as fractions of the horizontal and vertical FOV. It emulates the move with timed `ContinuousMove` and `Stop` commands. With limits, it checks the current position and reduces each requested displacement before moving. This emulation handles pan and tilt. |
+| `AbsoluteMove` | The request supplies a target in ONVIF position units. With limits, the proxy clamps a PanTilt target to the configured interval on each axis. A target with an explicit position space must use the generic PanTilt space. Without limits, the proxy forwards the request. |
+| `GotoPreset` | With limits, the proxy requests `GetPresets` for the supplied profile using the incoming authentication. It forwards the recall if the camera supplies valid coordinates inside the configured range for that preset. The check covers the reported destination. |
+
+With limits active, the proxy rejects `GotoHomePosition` and `GeoMove`.
+It also rejects signed `RelativeMove` and `ContinuousMove` requests that
+require emulation, and signed `AbsoluteMove` requests that require rewriting.
+See [Frigate's PTZ implementation](https://github.com/blakeblackshear/frigate/blob/dev/frigate/ptz/onvif.py)
+for the commands sent by the client.
+
 ## ⚙️ Calibrating Pan/Tilt Speed
 
 Each camera needs precise calibration to provide accurate autotracking:
 
 1. **Open the web calibration interface**: `http://localhost:8210/calibration`
-   The live view uses the configured go2rtc stream over WebRTC; click the video
-   to move that point toward the center. Before/after movement comparisons use
-   `snapshot_url`.
+   The live view uses the configured go2rtc stream over WebRTC. Click the video
+   to move that point toward the center.
 2. **Manual Calibration**:
    - Send a single-axis movement for 0.5 seconds
    - Measure what fraction of the video width/height the camera panned/tilted
@@ -267,6 +281,14 @@ cameras:
    an axis at that position; cameras with reversed axes are supported. The limits
    are saved together and applied immediately. To redefine a wider area, first
    use **Desactivar límites**.
+4. In **Limits**, use **Probar BottomLeft** and **Probar TopRight** to move to
+   the corresponding corners. Each negative saved FOV scale reverses the
+   ends of its axis. When scales are absent, the presets use the standard
+   axis directions. The tests require ONVIF `AbsoluteMove` support.
+
+Enable **Modo Frigate** in **Controles PTZ** to test a `ContinuousMove` pulse
+followed by `Stop`. The arrows request the same directional velocities as
+Frigate. The video click continues to use the FOV movement.
 
 The resulting camera entry contains:
 
@@ -278,11 +300,12 @@ ptz_limits:
   tilt_max: 0.4
 ```
 
-These are optional, absolute ONVIF coordinates from the camera's generic
-pan/tilt position space; omit `ptz_limits` to retain the previous behavior.
-Keep the camera and profile fixed when capturing and using them. With limits
-enabled, FOV movements require calibrated scales and reliable generic ONVIF
-`GetStatus` positions:
+These optional limits are absolute ONVIF coordinates from the camera's generic
+pan/tilt position space. Use the same camera and profile for capture and
+playback. Both the bounded relative moves and the bounded manual pulses require
+calibrated scales and reliable `GetStatus` positions.
+
+### Measuring signed FOV scales
 
 1. Disable autotracking and center the camera. Under **Medición rápida de
    escalas FOV**, choose a safe direction and measure each axis. Each confirmed
@@ -301,8 +324,8 @@ enabled, FOV movements require calibrated scales and reliable generic ONVIF
 2. Optionally repeat in both directions. The UI retains the largest successful
    measurement per axis, multiplies it by an approximate safety factor of 1.5,
    and offers **Guardar escalas medidas**. Saving persists `fov_absolute` in
-   `cameras.yaml` and applies it immediately. FOV requests are rejected until
-   both scales are available.
+   `cameras.yaml` and applies it immediately. Bounded FOV and manual pan/tilt
+   requests require both scales.
 3. The measured scales include the sign of the position change, so a negative
    scale means positive movement decreases the reported coordinate. Recalibrate
    after changing camera, profile, zoom, timing, or speed, and test small
@@ -318,20 +341,23 @@ fov_absolute:
   tilt_units_per_fov: 0.2
 ```
 
-`pan_seconds`, `tilt_seconds`, and `speed` remain the settings for the
-continuous-move duration and velocity. ONVIF generic speed is normalized, not
-position units per second, so those three values alone do not determine the
-position units per FOV needed to calculate the saturation.
+### How the proxy applies the limits
 
-For each FOV request the proxy reads the current position and uses these scales
-to saturate each requested axis before sending the normal timed
-`ContinuousMove` and `Stop` commands. `sequential_axes` applies as before.
-If the position or scales cannot be read, the movement is rejected. If an axis
-starts outside its limits, movement further out is blocked, but movement toward
-the permitted area is allowed even if it is too short to reach that area. Direct
-`ContinuousMove`, `GotoPreset`, `GotoHomePosition` and
-`GeoMove` commands are rejected because the proxy cannot bound them.
-Signed ONVIF absolute moves that would require rewriting are also rejected.
+For each axis, the estimated destination is
+`current position + requested FOV fraction × signed units_per_fov`. For
+example, a pan of `+0.2` FOV with a scale of `-0.3` changes the estimated
+ONVIF pan position by `-0.06`. The available travel toward the relevant
+edge bounds the FOV fraction, then `pan_seconds` or `tilt_seconds` converts
+that fraction to a motor pulse at the calibrated `speed`. Use
+`sequential_axes: true` to execute tilt and pan in sequence for FOV moves.
+
+For manual pulses, the direction and signed scale determine which edge
+applies. The proxy estimates the time to that edge at the calibrated motor
+speed, even when the requested velocity is lower. It uses the shorter
+available time when both axes can move. A blocked axis stays still. If an
+axis starts outside the range, it can move toward the permitted area and
+movement farther out is blocked. If the required position or scales are
+unavailable, the proxy rejects the move.
 
 **These are software limits, not physical stops:** saturation estimates the
 destination from the calibration. Inaccurate scales, motor speed, delayed
@@ -342,6 +368,53 @@ They do not constrain other clients connecting directly to the camera. Do not
 rely on them for safety or privacy; use native camera limits or physical measures.
 Only one process should write the configuration at a time; stop external edits
 while saving through the UI.
+
+### MoveStatus in Frigate and Tapo
+
+Frigate autotracking checks that `GetServiceCapabilities` advertises
+`MoveStatus` and polls `GetStatus` for valid `MOVING` and `IDLE` states.
+It treats pan/tilt as stopped when pan/tilt reports `IDLE` and the zoom
+state is either absent or `IDLE`. A status stuck at `MOVING` can stall
+autotracking or Frigate's startup calibration. Basic directional control
+uses `ContinuousMove` and `Stop` independently of that autotracking
+check. [Frigate autotracking documentation](https://docs.frigate.video/configuration/autotracking/),
+[Frigate PTZ implementation](https://github.com/blakeblackshear/frigate/blob/dev/frigate/ptz/onvif.py).
+
+The ONVIF standard makes `MoveStatus` optional and defines `UNKNOWN` as
+a possible state. A published test of one Tapo C220 (hardware 2.0, firmware
+1.3.1 Build 260515) observed `UNKNOWN` both while moving and at rest, even
+as its reported coordinates changed. The native values for the C210 and
+C211 are unverified here. [ONVIF PTZ specification](https://www.onvif.org/onvif/specs/srv/ptz/ONVIF-PTZ-Service-Spec.pdf#page=17),
+[Tapo C220 hardware test](https://zenn.dev/skrtk98/articles/tapo-c220-rtsp-onvif-survey).
+
+The proxy advertises `MoveStatus=true` when it can rewrite the camera's
+`GetServiceCapabilities` response. On a successful proxied `GetStatus`:
+
+| Proxy state | MoveStatus returned to Frigate |
+| --- | --- |
+| The PTZ lock is held | Synthetic `PanTilt=MOVING`. |
+| The PTZ lock is free and the camera reports `MOVING` or `IDLE` | The camera's pan/tilt state. |
+| The camera reports `UNKNOWN` or omits pan/tilt status while the lock is free | The proxy estimates the state. It reports `MOVING` for 0.5 seconds after an acknowledged native move or a change in sampled positions greater than 0.002 ONVIF units on either axis. Otherwise it reports `IDLE`. |
+
+This behavior applies with or without `ptz_limits`. A confirmed pan/tilt
+`Stop` clears the estimate. The proxy preserves valid zoom states and
+fills in `IDLE` when the camera omits zoom status or reports it as
+`UNKNOWN`. The estimate uses the commands and positions the proxy sees.
+Movement between position samples may go undetected. The calibration UI's
+**Consultar posición** shows the effective status and shows the camera's
+original status when it differs. **Ignorar MoveStatus** only affects the
+local FOV measurement.
+
+To inspect your camera's native response, run `status` against the
+camera's own ONVIF endpoint using the same profile as Frigate. Run it at
+rest, during a short controlled move, and after the camera stops. The command
+prompts for the camera account password.
+
+```bash
+python3 calibrate_ptz.py \
+  --url http://c210.local:2020/onvif/service \
+  --user camera_user --profile profile_1 status
+```
 
 ## 🧪 Testing & Diagnostics
 
@@ -410,10 +483,10 @@ graph TB
     Camera -->|GetStatus, Capabilities| Proxy
     Proxy -->|Status Response| FrigateAPI
     
-    WebUI["🌐 Web Calibration UI<br/>Snapshot & Control"]
+    WebUI["🌐 Web Calibration UI<br/>Live Video & Control"]
     WebUI -->|Configure Motor Speeds| Proxy
     WebUI -->|GetStatus Queries| Camera
-    Camera -->|JPEG Snapshots| WebUI
+    Go2RTC -->|WebRTC| WebUI
     
     Config["⚙️ cameras.yaml<br/>Pan/Tilt Calibration"]
     Config -->|Motor Parameters| Proxy
@@ -429,6 +502,12 @@ graph TB
 ## 📝 Configuration Reference
 
 ### cameras.yaml Structure
+
+The calibration page includes an editor for the shared `cameras.yaml`. It
+validates edits as you type and refreshes from disk when there are no unsaved
+changes. **Guardar** writes the file and applies settings such as the active
+PTZ limits and FOV scales. Restart the proxy to apply camera additions,
+removals, IP addresses, or ONVIF and proxy ports.
 
 ```yaml
 cameras:
@@ -450,7 +529,7 @@ cameras:
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
     go2rtc_url: "http://frigate.local:1984"  # go2rtc API reachable from the proxy
     go2rtc_stream: "c210"                     # Existing go2rtc stream name
-    go2rtc_webrtc_host: "192.168.1.10"       # Optional extra UDP candidate, reachable by browser
+    go2rtc_webrtc_host: "frigate.local"      # Optional extra UDP candidate, reachable by browser
     go2rtc_webrtc_port: 8555
     ptz_path: "/onvif/service"   # ONVIF service path on camera
 ```
@@ -458,10 +537,12 @@ cameras:
 Configure the stream in Frigate's go2rtc first. The proxy uses `go2rtc_url`
 for WebRTC signaling; the browser connects to the WebRTC candidates advertised
 by go2rtc. Set Frigate's `go2rtc.webrtc.candidates` and expose port 8555 TCP/UDP
-as needed for the browser's network. Alternatively, `go2rtc_webrtc_host` may
-specify the actual IP (not hostname) reachable by the browser and
-`go2rtc_webrtc_port` its UDP port (default 8555); this adds a candidate without
-changing Frigate. The browser must support the stream's
+as needed for the browser's network. Alternatively, set `go2rtc_webrtc_host`
+to a LAN IP or a hostname that resolves from the proxy container. The proxy
+resolves names before sending the browser the numeric ICE candidate, preferring
+IPv4 when both address families are available. The resolved IP must be reachable
+from the browser on `go2rtc_webrtc_port` (UDP 8555 by default).
+The browser must support the stream's
 video codec. No camera credentials are required in these settings. The
 calibration interface has no authentication and belongs on a trusted network.
 
@@ -496,7 +577,7 @@ calibration interface has no authentication and belongs on a trusted network.
 - Increase `pan_seconds` and `tilt_seconds` until diagonal motion looks natural
 - Enable `sequential_axes: true` if simultaneous movement causes issues
 
-### Web UI Snapshot Not Updating
+### Snapshot API Not Responding
 
 - Verify `snapshot_url` is accessible from inside the Docker container
 - Check Frigate snapshots endpoint is working: curl the `snapshot_url`

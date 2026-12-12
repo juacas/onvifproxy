@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -117,6 +118,38 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             })
         self.assertEqual(response.status_code, 400)
         self.assertEqual(self.calls, [])
+
+    async def test_live_calibration_move_skips_snapshots(self):
+        with patch.object(proxy.httpx, "AsyncClient", self.fake), patch.object(proxy.asyncio, "sleep", return_value=None):
+            response = await self.client.post("/calibration/move", json={
+                "username": "u", "password": "p", "x": 0.1, "y": 0, "snapshots": False,
+            })
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn("before", response.json())
+        self.assertNotIn("after", response.json())
+        self.assertEqual([operation for operation, _ in self.calls], ["ContinuousMove", "Stop"])
+
+    async def test_frigate_mode_checks_limits_and_uses_manual_velocity(self):
+        bounds = {"pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.3, "tilt_max": 0.3}
+        app = proxy.create_camera_app("test", {
+            "ip": "fake-camera", "proxy_port": 8211, "ptz_limits": bounds,
+            "fov_absolute": {"pan_units_per_fov": -1, "tilt_units_per_fov": 1},
+        })
+        self.status_position = '<tt:Position><tt:PanTilt x="-0.5" y="0"/></tt:Position>'
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://proxy:8211") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                for x in (1, -1):
+                    response = await client.post("/calibration/manual-move", json={
+                        "username": "u", "password": "p", "profile": "p&1", "x": x, "y": 0,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(response.json(), {"moved": x < 0})
+        self.assertEqual([operation for operation, _ in self.calls],
+                         ["GetStatus", "GetStatus", "ContinuousMove", "Stop"])
+        root = self.calls[2][1]
+        self.assertEqual(root.find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.5", "y": "0.0"})
+        self.assertEqual(root.findtext(f".//{{{PTZ}}}ProfileToken"), "p&1")
 
     async def test_measure_fov_uses_configured_pulse_and_reports_displacement(self):
         config = {
@@ -388,6 +421,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json(), {
             "pan": 0.240951, "tilt": 1.0, "move_status": {"pan_tilt": None, "zoom": None},
+            "effective_move_status": {"pan_tilt": "IDLE", "zoom": "IDLE"},
         })
         self.assertEqual(self.calls[0][0], "GetStatus")
         self.assertEqual(self.calls[0][1].find(f".//{{{PTZ}}}ProfileToken").text, "p&1")
@@ -426,6 +460,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             response = await self.client.post("/calibration/status", json={"username": "u", "password": "p"})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(response.json()["move_status"], {"pan_tilt": "MOVING", "zoom": "UNKNOWN"})
+        self.assertEqual(response.json()["effective_move_status"], {"pan_tilt": "MOVING", "zoom": "IDLE"})
 
     async def test_missing_position_is_error(self):
         self.status_position = ""
@@ -496,6 +531,10 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://proxy:8211") as client:
                 with patch.object(proxy, "CONFIG_PATH", str(path)), patch.object(proxy.httpx, "AsyncClient", self.fake):
+                    loaded = await client.get("/calibration/fov-absolute")
+                    self.assertEqual(loaded.status_code, 200)
+                    self.assertIsNone(loaded.json()["fov_absolute"])
+                    self.assertEqual(self.calls, [])
                     response = await client.post("/calibration/fov-absolute", json={
                         "username": "u", "password": "p", "fov_absolute": scales,
                     })
@@ -512,6 +551,9 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(config["fov_absolute"], scales)
                     saved = path.read_text(encoding="utf-8")
                     self.assertEqual(proxy.yaml.safe_load(saved)["cameras"]["test"]["fov_absolute"], scales)
+                    loaded = await client.get("/calibration/fov-absolute")
+                    self.assertEqual(loaded.status_code, 200)
+                    self.assertEqual(loaded.json()["fov_absolute"], scales)
                     invalid = await client.post("/calibration/fov-absolute", json={
                         "username": "u", "password": "p",
                         "fov_absolute": {"pan_units_per_fov": 0, "tilt_units_per_fov": 1},
@@ -558,6 +600,41 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         status = ET.fromstring(response.content).find(f".//{{{SCHEMA}}}MoveStatus/{{{SCHEMA}}}PanTilt")
         self.assertEqual(status.text, "MOVING")
 
+    async def test_unknown_move_status_is_estimated_with_limits_enabled(self):
+        config = {"ip": "fake-camera", "proxy_port": 8211, "ptz_limits": {
+            "pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.5, "tilt_max": 0.5,
+        }}
+        lock = asyncio.Lock()
+        app = proxy.create_camera_app("test", config, camera_locks={"test": lock})
+        profile = "<t:ProfileToken>profile_1</t:ProfileToken>"
+        envelope = f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}"><s:Body>{{}}</s:Body></s:Envelope>'
+        status_request = envelope.format(f"<t:GetStatus>{profile}</t:GetStatus>")
+        stop_request = envelope.format(f"<t:Stop>{profile}<t:PanTilt>true</t:PanTilt></t:Stop>")
+        native_unknown = '<tt:MoveStatus><tt:PanTilt>UNKNOWN</tt:PanTilt></tt:MoveStatus>'
+        self.status_position += native_unknown
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://proxy:8211") as client:
+            async def status():
+                response = await client.post("/onvif/service", content=status_request)
+                self.assertEqual(response.status_code, 200, response.text)
+                return ET.fromstring(response.content)
+
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                initial = await status()
+                async with lock:
+                    busy = await status()
+                self.status_position = '<tt:Position><tt:PanTilt x="0.3" y="1"/></tt:Position>' + native_unknown
+                changed = await status()
+                self.assertEqual(proxy.parse_position(changed), (0.3, 1))
+                stopped = await client.post("/onvif/service", content=stop_request)
+                self.assertEqual(stopped.status_code, 200)
+                resting = await status()
+                calibration = await client.post("/calibration/status", json={"username": "u", "password": "p"})
+        self.assertEqual([proxy.parse_camera_move_status(root)["pan_tilt"] for root in
+                          (initial, busy, changed, resting)], ["IDLE", "MOVING", "MOVING", "IDLE"])
+        self.assertEqual(calibration.json()["move_status"], {"pan_tilt": "UNKNOWN", "zoom": None})
+        self.assertEqual(calibration.json()["effective_move_status"], {"pan_tilt": "IDLE", "zoom": "IDLE"})
+
     async def test_absolute_move_outside_limits_is_clamped(self):
         app = proxy.create_camera_app("test", {"ip": "camera", "ptz_limits": {
             "pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.2, "tilt_max": 0.2,
@@ -584,6 +661,54 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         target = self.calls[0][1].find(f".//{{{PTZ}}}Position/{{{SCHEMA}}}PanTilt")
         self.assertEqual(target.attrib, {"x": "-1", "y": "0.25"})
 
+    async def test_saved_limit_presets_send_coordinates_from_camera_yaml(self):
+        bounds = {"pan_min": -0.05, "pan_max": 0.21, "tilt_min": -0.35, "tilt_max": 0.4}
+        corners = {"bottom_left": {"pan": 0.21, "tilt": -0.35}, "top_right": {"pan": -0.05, "tilt": 0.4}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cameras.yaml"
+            path.write_text(proxy.yaml.safe_dump({"cameras": {"test": {
+                "ip": "fake-camera", "proxy_port": 8211, "ptz_limits": bounds,
+                "fov_absolute": {"pan_units_per_fov": -0.7, "tilt_units_per_fov": 2.9},
+            }}}))
+            with patch.object(proxy, "CONFIG_PATH", str(path)):
+                app = proxy.create_camera_app("test", proxy.load_config()["test"])
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://proxy:8211") as client:
+            saved = await client.get("/calibration/limits")
+            self.assertEqual(saved.json()["limits"], bounds)
+            self.assertEqual(saved.json()["presets"], corners)
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                for preset, point in corners.items():
+                    response = await client.post("/calibration/absolute", json={
+                        "username": "u", "password": "p", "profile": "p&1", "limit_preset": preset,
+                    })
+                    self.assertEqual(response.status_code, 200, response.text)
+                    result = response.json()
+                    self.assertEqual((result["pan"], result["tilt"]), (point["pan"], point["tilt"]))
+                    self.assertEqual(result["limited_axes"], [])
+        self.assertEqual([operation for operation, _ in self.calls], ["AbsoluteMove", "AbsoluteMove"])
+        for (_, root), point in zip(self.calls, corners.values()):
+            target = root.find(f".//{{{PTZ}}}Position/{{{SCHEMA}}}PanTilt")
+            self.assertEqual(target.attrib, {"x": str(point["pan"]), "y": str(point["tilt"])})
+            self.assertEqual(root.find(f".//{{{PTZ}}}ProfileToken").text, "p&1")
+
+    def test_limit_corner_presets_invert_tilt_independently_of_pan(self):
+        limits = {"pan_min": -0.5, "pan_max": 0.2, "tilt_min": -0.3, "tilt_max": 0.4}
+        config = {"fov_absolute": {"pan_units_per_fov": 1, "tilt_units_per_fov": -1}}
+        self.assertEqual(proxy.limit_corner_presets(limits, config), {
+            "bottom_left": {"pan": -0.5, "tilt": 0.4}, "top_right": {"pan": 0.2, "tilt": -0.3},
+        })
+
+    async def test_limit_preset_requires_saved_limits_and_known_name(self):
+        with patch.object(proxy.httpx, "AsyncClient", self.fake):
+            for preset, expected_status in (("min", 409), ("unknown", 400)):
+                response = await self.client.post("/calibration/absolute", json={
+                    "username": "u", "password": "p", "limit_preset": preset,
+                })
+                self.assertEqual(response.status_code, expected_status)
+        self.assertEqual(self.calls, [])
+
     async def test_absolute_fault_and_invalid_coordinates(self):
         self.fail_operation = "AbsoluteMove"
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
@@ -598,11 +723,77 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(len(self.calls), 1)
 
+    async def test_yaml_editor_validates_saves_and_applies_configured_tilt_range(self):
+        original = """# Keep this comment
+cameras:
+  active:
+    ip: fake-camera
+    proxy_port: 8211
+    ptz_limits: {pan_min: -0.5, pan_max: 0.5, tilt_min: -1, tilt_max: -1}
+    fov_absolute: {pan_units_per_fov: 1.0, tilt_units_per_fov: 1.0}
+  other:
+    ip: other-camera
+    proxy_port: 8210
+"""
+        edited = original.replace("tilt_min: -1, tilt_max: -1", "tilt_min: -0.4, tilt_max: 0.6")
+        cameras = proxy.yaml.safe_load(original)["cameras"]
+        locks = {name: asyncio.Lock() for name in cameras}
+        app = proxy.create_camera_app("active", cameras["active"], running_cameras=cameras, camera_locks=locks)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy:8211") as client:
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "cameras.yaml"
+                path.write_text(original, encoding="utf-8")
+                with patch.object(proxy, "CONFIG_PATH", str(path)):
+                    loaded = (await client.get("/calibration/config")).json()
+                    self.assertEqual(loaded["yaml"], original)
+                    checked = await client.post("/calibration/config/validate", json={"yaml": edited})
+                    self.assertEqual(checked.status_code, 200, checked.text)
+                    invalid = await client.put("/calibration/config", json={
+                        "yaml": edited.replace("tilt_max: 0.6", "tilt_max: -0.8"), "revision": loaded["revision"],
+                    })
+                    self.assertEqual(invalid.status_code, 400, invalid.text)
+                    self.assertEqual(path.read_text(encoding="utf-8"), original)
+                    async with locks["other"]:
+                        busy = await client.put("/calibration/config", json={"yaml": edited, "revision": loaded["revision"]})
+                    self.assertEqual(busy.status_code, 409)
+                    saved = await client.put("/calibration/config", json={"yaml": edited, "revision": loaded["revision"]})
+                    self.assertEqual(saved.status_code, 200, saved.text)
+                    self.assertFalse(saved.json()["restart_required"])
+                    self.assertEqual(path.read_text(encoding="utf-8"), edited)
+                    stale = await client.put("/calibration/config", json={"yaml": original, "revision": loaded["revision"]})
+                    self.assertEqual(stale.status_code, 409)
+                    limits = (await client.get("/calibration/limits")).json()["limits"]
+                    self.assertEqual((limits["tilt_min"], limits["tilt_max"]), (-0.4, 0.6))
+                    with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                        move = await client.post("/calibration/absolute", json={
+                            "username": "u", "password": "p", "pan": 0, "tilt": 0.9,
+                        })
+                    self.assertEqual(move.status_code, 200, move.text)
+                    self.assertEqual(move.json()["tilt"], 0.6)
+                    self.status_position = '<tt:Position><tt:PanTilt x="0" y="0"/></tt:Position>'
+                    manual = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}"><s:Body>'
+                              '<t:ContinuousMove><t:ProfileToken>p</t:ProfileToken><t:Velocity>'
+                              '<tt:PanTilt x="0" y="1"/></t:Velocity><t:Timeout>PT0.1S</t:Timeout>'
+                              '</t:ContinuousMove></s:Body></s:Envelope>')
+                    with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                        moved = await client.post("/onvif/service", content=manual)
+                    self.assertEqual(moved.status_code, 200, moved.text)
+                    self.assertEqual([operation for operation, _ in self.calls[-3:]],
+                                     ["GetStatus", "ContinuousMove", "Stop"])
+
     async def test_page_and_snapshot(self):
         page = await self.client.get("/calibration")
         self.assertEqual(page.status_code, 200)
         self.assertIn("Calibración PTZ", page.text)
         self.assertIn("Medición rápida de escalas FOV", page.text)
+        self.assertIn('id="saved-fov-scales"', page.text)
+        self.assertIn("Probar BottomLeft", page.text)
+        self.assertIn("Probar TopRight", page.text)
+        self.assertIn("Editar cameras.yaml", page.text)
+        self.assertIn('role="tab"', page.text)
+        self.assertIn('id="frigate-mode"', page.text)
+        self.assertNotIn('id="before"', page.text)
+        self.assertNotIn('id="after"', page.text)
         self.assertNotIn("calibración óptica", page.text.lower())
         self.assertNotIn("/calibration/optical", {route.path for route in self.app.routes})
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
@@ -639,6 +830,30 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             json={"type": "offer", "sdp": "offer-sdp"},
         )
 
+    async def test_webrtc_resolves_hostname_to_numeric_ice_candidate(self):
+        app = proxy.create_camera_app("test", {
+            "ip": "camera", "go2rtc_url": "http://frigate:1984", "go2rtc_stream": "c210",
+            "go2rtc_webrtc_host": "frigate.local",
+        })
+        response = httpx.Response(200, json={"type": "answer", "sdp": "answer-sdp"},
+                                  request=httpx.Request("POST", "http://frigate:1984/api/webrtc"))
+        upstream = AsyncMock()
+        upstream.__aenter__.return_value = upstream
+        upstream.post.return_value = response
+        addresses = [
+            (socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP, "", ("fd00::253", 8555, 0, 0)),
+            (socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP, "", ("10.0.0.253", 8555)),
+        ]
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                     base_url="http://proxy:8211") as client:
+            with patch.object(proxy.httpx, "AsyncClient", return_value=upstream), \
+                 patch.object(socket, "getaddrinfo", return_value=addresses) as resolve:
+                result = await client.post("/calibration/webrtc", json={"type": "offer", "sdp": "offer-sdp"})
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(result.json()["candidate"], "candidate:lan 1 udp 2130706431 10.0.0.253 8555 typ host")
+        self.assertEqual(resolve.call_args.args[:2], ("frigate.local", 8555))
+        upstream.post.assert_awaited_once()
+
     async def test_webrtc_rejects_bad_requests_and_configuration(self):
         for data in ({"type": "answer", "sdp": "x"}, {"type": "offer", "sdp": ""},
                      {"type": "offer", "sdp": "x" * 65537}):
@@ -649,14 +864,15 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         response = await self.client.post("/calibration/webrtc", json={"type": "offer", "sdp": "x"},
                                           headers={"Origin": "http://evil.example"})
         self.assertEqual(response.status_code, 403)
-        for host, port in (("frigate.local", 8555), ("192.168.1.10", 0), ("192.168.1.10", True)):
+        for host, port in (("unresolvable.example", 8555), ("192.168.1.10", 0), ("192.168.1.10", True)):
             app = proxy.create_camera_app("test", {
                 "ip": "camera", "go2rtc_url": "http://frigate:1984", "go2rtc_stream": "c210",
                 "go2rtc_webrtc_host": host, "go2rtc_webrtc_port": port,
             })
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                          base_url="http://proxy:8211") as client:
-                response = await client.post("/calibration/webrtc", json={"type": "offer", "sdp": "x"})
+                with patch.object(socket, "getaddrinfo", side_effect=socket.gaierror("unresolvable")):
+                    response = await client.post("/calibration/webrtc", json={"type": "offer", "sdp": "x"})
             self.assertEqual(response.status_code, 503)
 
     async def test_webrtc_upstream_error_is_reported(self):

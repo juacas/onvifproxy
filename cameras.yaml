@@ -10,7 +10,7 @@ cameras:
     snapshot_url: "http://frigate.local:5000/api/c211/latest.jpg"
     go2rtc_url: "http://frigate.local:1984"
     go2rtc_stream: "c211"
-    go2rtc_webrtc_host: "10.0.0.253"
+    go2rtc_webrtc_host: "frigate.local"
     go2rtc_webrtc_port: 8555
     fov_absolute:
       pan_units_per_fov: -0.3722850000000001
@@ -31,7 +31,7 @@ cameras:
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
     go2rtc_url: "http://frigate.local:1984"
     go2rtc_stream: "c210"
-    go2rtc_webrtc_host: "10.0.0.253"
+    go2rtc_webrtc_host: "frigate.local"
     go2rtc_webrtc_port: 8555
     fov_absolute:
       pan_units_per_fov: -0.6990449999999999

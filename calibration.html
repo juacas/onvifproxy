@@ -12,28 +12,34 @@
     .panel { background: #1b2937; padding: 1rem; border-radius: .6rem; margin: 1rem 0; }
     .fields { display: flex; flex-wrap: wrap; gap: .8rem; }
     label { display: flex; flex-direction: column; gap: .3rem; flex: 1; min-width: 10rem; }
-    label.move-status-option { flex-direction: row; align-items: flex-start; }
+    label.checkbox-option { flex-direction: row; align-items: flex-start; }
     input, button { font: inherit; padding: .55rem; border-radius: .35rem; border: 1px solid #698097; }
     input { background: #101822; color: white; }
     button { background: #295e84; color: white; cursor: pointer; }
     button:hover { background: #387da9; }
     button:disabled { opacity: .5; cursor: not-allowed; }
-    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 1rem; }
-    img, video { display: block; width: 100%; height: auto; background: #0a1119; border-radius: .35rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1rem; align-items: start; }
+    video { display: block; width: 100%; height: auto; background: #0a1119; border-radius: .35rem; }
     #current { cursor: crosshair; }
     .viewfinder { position: relative; }
     .crosshair { position: absolute; inset: 0; pointer-events: none; }
-    .compare img:not([src]) + .crosshair { display: none; }
     .crosshair::before, .crosshair::after { content: ""; position: absolute; background: rgba(255,255,255,.8); box-shadow: 0 0 2px #000; }
     .crosshair::before { left: 50%; top: 0; bottom: 0; width: 1px; }
     .crosshair::after { top: 50%; left: 0; right: 0; height: 1px; }
     .ptz { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin: 1rem 0; }
     .ptz button { min-height: 3rem; }
-    .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-    .compare h3 { margin-bottom: .4rem; }
+    .calibration-block { margin: 1.5rem 0; }
+    .calibration-tabs { display: flex; gap: .4rem; border-bottom: 1px solid #698097; }
+    .calibration-tabs button { border-radius: .35rem .35rem 0 0; border-bottom: 0; background: transparent; }
+    .calibration-tabs button[aria-selected="true"] { background: #295e84; }
+    .limit-presets { list-style: none; padding: 0; }
+    .limit-presets li + li { margin-top: .75rem; }
+    .limit-presets p { margin: .25rem 0; overflow-wrap: anywhere; }
+    #camera-yaml { box-sizing: border-box; display: block; width: 100%; min-height: 18rem; resize: vertical; padding: .8rem; background: #101822; color: inherit; border: 1px solid #698097; border-radius: .35rem; font: .9rem/1.5 ui-monospace, monospace; }
+    .yaml-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
     #status { white-space: pre-wrap; min-height: 1.5rem; }
     .error { color: #ffb6a8; }
-    @media (max-width: 700px) { .layout, .compare { grid-template-columns: 1fr; } }
+    @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -55,23 +61,74 @@
       <div class="viewfinder"><video id="current" autoplay muted playsinline aria-label="Vídeo en directo; haz clic para mover"></video><div id="live-crosshair" class="crosshair" aria-hidden="true" hidden></div></div>
       <p id="stream-status" role="status" aria-live="polite"></p>
       <button id="refresh" type="button">Reconectar vídeo</button>
-      <h3>Medición rápida de escalas FOV</h3>
-      <p>Desactiva el autotracking, centra la cámara y elige una dirección libre para cada eje. Cada botón envía un pulso de 0,1 FOV con los tiempos y la velocidad configurados. La escala conserva el signo del cambio de posición respecto al pulso; puede ser negativa según el montaje. Se aceptan espacios de posición ONVIF distintos del genérico.</p>
-      <p class="error"><strong>Los pulsos no aplican los límites PTZ.</strong> Vigila la cámara: un Stop tardío puede provocar un movimiento mayor. Esta estimación no garantiza la contención.</p>
-      <label class="move-status-option"><input id="ignore-move-status" type="checkbox"> Mi cámara informa mal de MoveStatus; he comprobado que está parada. Se comprobará solo la estabilidad de la posición, que no garantiza que el motor esté detenido.</label>
-      <p><button type="button" data-measure-axis="pan" data-measure-direction="-1">Medir pan −</button>
-        <button type="button" data-measure-axis="pan" data-measure-direction="1">Medir pan +</button></p>
-      <p id="measure-pan">Pan: sin medir.</p>
-      <p><button type="button" data-measure-axis="tilt" data-measure-direction="-1">Medir tilt −</button>
-        <button type="button" data-measure-axis="tilt" data-measure-direction="1">Medir tilt +</button></p>
-      <p id="measure-tilt">Tilt: sin medir.</p>
-      <button id="save-measured-scales" type="button">Guardar escalas medidas</button>
-      <button id="clear-measured-scales" type="button">Borrar medidas</button>
-      <p id="measure-status" role="status" aria-live="polite">Mide ambos ejes antes de guardar.</p>
-      <p>Se conserva la mayor medida de cada eje y se aplica un factor orientativo de 1,5. Repite la medición tras cambiar perfil, zoom, tiempos o velocidad.</p>
+      <section class="calibration-block" aria-label="Calibración">
+        <div class="calibration-tabs" role="tablist" aria-label="Opciones de calibración">
+          <button id="limits-tab" type="button" role="tab" aria-selected="true" aria-controls="limits-panel">Limits</button>
+          <button id="fov-tab" type="button" role="tab" aria-selected="false" aria-controls="fov-panel" tabindex="-1">Calibración FOV</button>
+        </div>
+        <div id="limits-panel" role="tabpanel" aria-labelledby="limits-tab">
+          <h3>Límites PTZ</h3>
+          <p>Coloca la cámara en cada extremo y captura su posición. Después guarda ambos límites. Los valores iguales fijan el eje correspondiente.</p>
+          <button id="bottom-left" type="button">BottomLeft</button>
+          <button id="top-right" type="button">TopRight</button>
+          <p id="limit-captures">BottomLeft: — · TopRight: —</p>
+          <button id="save-limits" type="button">Guardar límites</button>
+          <button id="disable-limits" type="button">Desactivar límites</button>
+          <p id="limits-status" role="status" aria-live="polite">Captura BottomLeft y TopRight antes de guardar.</p>
+          <h3>Presets guardados</h3>
+          <p id="saved-limits" role="status">Consultando límites guardados...</p>
+          <ul class="limit-presets" id="limit-presets" hidden>
+            <li>
+              <strong>BottomLeft</strong>
+              <p id="saved-bottom-left"></p>
+              <button type="button" data-limit-preset="bottom_left" aria-describedby="saved-bottom-left">Probar BottomLeft</button>
+            </li>
+            <li>
+              <strong>TopRight</strong>
+              <p id="saved-top-right"></p>
+              <button type="button" data-limit-preset="top_right" aria-describedby="saved-top-right">Probar TopRight</button>
+            </li>
+          </ul>
+          <p id="preset-status" role="status" hidden></p>
+          <p>Con límites, el movimiento FOV requiere medir y guardar las escalas FOV. Hasta entonces se rechaza; el formulario AbsoluteMove sigue disponible.</p>
+          <p>Los límites son estimados: el retraso de Stop, la inercia o una escala incorrecta pueden hacer que la cámara los sobrepase.</p>
+          <form id="absolute-form">
+            <p>Destino absoluto (−1 a 1)</p>
+            <label>Pan <input id="absolute-pan" type="number" min="-1" max="1" step="any" required></label>
+            <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
+            <p><button type="submit">Mover a coordenadas</button></p>
+          </form>
+          <p>El movimiento absoluto requiere soporte ONVIF AbsoluteMove en la cámara.</p>
+        </div>
+        <div id="fov-panel" role="tabpanel" aria-labelledby="fov-tab" hidden>
+          <h3>Medición rápida de escalas FOV</h3>
+          <p>Desactiva el autotracking, centra la cámara y elige una dirección libre para cada eje. Cada botón envía un pulso de 0,1 FOV con los tiempos y la velocidad configurados. La escala conserva el signo del cambio de posición respecto al pulso; puede ser negativa según el montaje. Se aceptan espacios de posición ONVIF distintos del genérico.</p>
+          <p class="error"><strong>Los pulsos no aplican los límites PTZ.</strong> Vigila la cámara: un Stop tardío puede provocar un movimiento mayor. Esta estimación no garantiza la contención.</p>
+          <label class="checkbox-option"><input id="ignore-move-status" type="checkbox"> Mi cámara informa mal de MoveStatus; he comprobado que está parada. Se comprobará solo la estabilidad de la posición, que no garantiza que el motor esté detenido.</label>
+          <p><button type="button" data-measure-axis="pan" data-measure-direction="-1">Medir pan −</button>
+            <button type="button" data-measure-axis="pan" data-measure-direction="1">Medir pan +</button></p>
+          <p id="measure-pan">Pan: sin medir.</p>
+          <p><button type="button" data-measure-axis="tilt" data-measure-direction="-1">Medir tilt −</button>
+            <button type="button" data-measure-axis="tilt" data-measure-direction="1">Medir tilt +</button></p>
+          <p id="measure-tilt">Tilt: sin medir.</p>
+          <button id="save-measured-scales" type="button">Guardar escalas medidas</button>
+          <button id="clear-measured-scales" type="button">Borrar medidas</button>
+          <p id="measure-status" role="status" aria-live="polite">Mide ambos ejes antes de guardar.</p>
+          <p id="saved-fov-scales" role="status">Consultando escalas FOV guardadas...</p>
+          <p>Se conserva la mayor medida de cada eje y se aplica un factor orientativo de 1,5. Repite la medición tras cambiar perfil, zoom, tiempos o velocidad.</p>
+        </div>
+      </section>
+      <h2><label for="camera-yaml">Editar cameras.yaml</label></h2>
+      <textarea id="camera-yaml" rows="18" wrap="off" spellcheck="false" autocapitalize="off" aria-describedby="yaml-status" readonly></textarea>
+      <div class="yaml-actions">
+        <button id="save-yaml" type="button" disabled>Guardar</button>
+        <button id="reload-yaml" type="button">Recargar archivo</button>
+      </div>
+      <p id="yaml-status" role="status">Cargando cameras.yaml...</p>
     </div>
     <div class="panel">
       <h2>Controles PTZ</h2>
+      <label class="checkbox-option"><input id="frigate-mode" type="checkbox"> Modo Frigate</label>
       <label>Paso FOV (mayor que 0.01 y hasta 1) <input id="step" type="number" min="0.011" max="1" step="0.01" value="0.2"></label>
       <div class="ptz">
         <span></span><button type="button" data-x="0" data-y="1" aria-label="Arriba">↑</button><span></span>
@@ -79,50 +136,55 @@
         <button type="button" data-x="1" data-y="0" aria-label="Derecha">→</button>
         <span></span><button type="button" data-x="0" data-y="-1" aria-label="Abajo">↓</button><span></span>
       </div>
-      <p>Cada prueba toma una imagen antes, ejecuta el movimiento FOV y captura otra después.</p>
       <h2>Posición ONVIF</h2>
       <p id="position" aria-live="polite">Pan: — · Tilt: —</p>
       <p id="camera-move-status" aria-live="polite">Estado comunicado por la cámara: —</p>
       <button id="read-position" type="button">Consultar posición</button>
-      <h2>Límites PTZ</h2>
-      <p>Coloca la cámara en cada extremo y captura su posición. Después guarda ambos límites. Los valores iguales fijan el eje correspondiente.</p>
-      <button id="bottom-left" type="button">BottomLeft</button>
-      <button id="top-right" type="button">TopRight</button>
-      <p id="limit-captures">BottomLeft: — · TopRight: —</p>
-      <button id="save-limits" type="button">Guardar límites</button>
-      <button id="disable-limits" type="button">Desactivar límites</button>
-      <p id="saved-limits" aria-live="polite">Consultando límites guardados...</p>
-      <p id="limits-status" role="status" aria-live="polite">Captura BottomLeft y TopRight antes de guardar.</p>
-      <p>Con límites, el movimiento FOV requiere medir y guardar las escalas FOV. Hasta entonces se rechaza; el formulario AbsoluteMove sigue disponible.</p>
-      <p>Los límites son estimados: el retraso de Stop, la inercia o una escala incorrecta pueden hacer que la cámara los sobrepase.</p>
-      <form id="absolute-form">
-        <p>Destino absoluto (−1 a 1)</p>
-        <label>Pan <input id="absolute-pan" type="number" min="-1" max="1" step="any" required></label>
-        <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
-        <p><button type="submit">Mover a coordenadas</button></p>
-      </form>
-      <p>El movimiento absoluto requiere soporte ONVIF AbsoluteMove en la cámara.</p>
-    </div>
-  </section>
-  <section class="panel">
-    <h2>Comparación</h2>
-    <div class="compare">
-      <div><h3>Antes</h3><div class="viewfinder"><img id="before" alt="Captura anterior al movimiento"><div class="crosshair" aria-hidden="true"></div></div></div>
-      <div><h3>Después</h3><div class="viewfinder"><img id="after" alt="Captura posterior al movimiento"><div class="crosshair" aria-hidden="true"></div></div></div>
     </div>
   </section>
   <script>
     "use strict";
     const $ = id => document.getElementById(id);
     let busy = false;
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    function selectTab(selected) {
+      for (const tab of tabs) {
+        const active = tab === selected;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+        $(tab.getAttribute("aria-controls")).hidden = !active;
+      }
+    }
+    for (const [index, tab] of tabs.entries()) {
+      tab.addEventListener("click", () => selectTab(tab));
+      tab.addEventListener("keydown", event => {
+        const targets = {
+          ArrowLeft: tabs[(index + tabs.length - 1) % tabs.length],
+          ArrowRight: tabs[(index + 1) % tabs.length],
+          Home: tabs[0], End: tabs.at(-1),
+        };
+        const next = targets[event.key];
+        if (!Object.hasOwn(targets, event.key)) return;
+        event.preventDefault();
+        selectTab(next);
+        next.focus();
+      });
+    }
+    function updatePtzMode() {
+      $("step").disabled = busy || $("frigate-mode").checked;
+    }
+    $("frigate-mode").addEventListener("change", updatePtzMode);
+    updatePtzMode();
     function status(message, error = false) {
       $("status").textContent = message;
       $("status").classList.toggle("error", error);
     }
     function setBusy(value) {
       busy = value;
-      document.querySelectorAll("button").forEach(button => button.disabled = value);
-      ["username", "password", "profile", "ignore-move-status"].forEach(id => $(id).disabled = value);
+      document.querySelectorAll('button:not([role="tab"])').forEach(button => button.disabled = value);
+      ["username", "password", "profile", "ignore-move-status", "frigate-mode"].forEach(id => $(id).disabled = value);
+      updatePtzMode();
+      updateYamlSave();
     }
     async function check(response) {
       if (!response.ok) {
@@ -141,9 +203,13 @@
     function renderPosition(position) {
       $("position").textContent = `Pan: ${position.pan.toFixed(4)} · Tilt: ${position.tilt.toFixed(4)}`;
       const state = position.move_status;
-      $("camera-move-status").textContent = state
-        ? `Estado comunicado por la cámara: Pan/Tilt ${state.pan_tilt || "no indicado"} · Zoom ${state.zoom || "no indicado"}`
-        : "Estado de la cámara no disponible; comprueba que el proxy esté actualizado.";
+      const effective = position.effective_move_status;
+      const format = status => `Pan/Tilt ${status.pan_tilt || "no indicado"} · Zoom ${status.zoom || "no indicado"}`;
+      const raw = state ? `Cámara: ${format(state)}` : "";
+      const differs = state && effective && (state.pan_tilt !== effective.pan_tilt || state.zoom !== effective.zoom);
+      $("camera-move-status").textContent = effective
+        ? `Proxy: ${format(effective)}${differs ? ` | ${raw}` : ""}`
+        : raw || "Estado de la cámara no disponible.";
     }
     async function readPosition() {
       try {
@@ -171,6 +237,7 @@
     });
     let bottomLeft = null;
     let topRight = null;
+    let savedLimitsChanged = false;
     function limitsStatus(message, error = false) {
       $("limits-status").textContent = message;
       $("limits-status").classList.toggle("error", error);
@@ -179,10 +246,16 @@
       const format = point => point ? `${point.pan.toFixed(4)}, ${point.tilt.toFixed(4)}` : "—";
       $("limit-captures").textContent = `BottomLeft: ${format(bottomLeft)} · TopRight: ${format(topRight)}`;
     }
-    function renderSavedLimits(limits) {
-      $("saved-limits").textContent = limits
-        ? `Guardados: pan ${limits.pan_min} a ${limits.pan_max} · tilt ${limits.tilt_min} a ${limits.tilt_max}`
-        : "Sin límites guardados.";
+    function renderSavedLimits({limits, presets}) {
+      $("saved-limits").hidden = Boolean(limits);
+      $("saved-limits").textContent = "Sin límites guardados.";
+      $("limit-presets").hidden = !limits;
+      $("preset-status").hidden = true;
+      if (limits) {
+        const {bottom_left, top_right} = presets;
+        $("saved-bottom-left").textContent = `Pan ${bottom_left.pan} · Tilt ${bottom_left.tilt}`;
+        $("saved-top-right").textContent = `Pan ${top_right.pan} · Tilt ${top_right.tilt}`;
+      }
     }
     async function captureLimit(which) {
       if (busy) return;
@@ -212,7 +285,9 @@
           method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({...credentials(), limits})
         }));
-        renderSavedLimits((await response.json()).limits);
+        const saved = await response.json();
+        savedLimitsChanged = true;
+        renderSavedLimits(saved);
         limitsStatus("Límites guardados y aplicados.");
       } catch (error) { limitsStatus(error.message, true); } finally { setBusy(false); }
     });
@@ -225,13 +300,47 @@
           method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify(credentials())
         }));
-        renderSavedLimits((await response.json()).limits);
+        const saved = await response.json();
+        savedLimitsChanged = true;
+        renderSavedLimits(saved);
         limitsStatus("Límites desactivados.");
       } catch (error) { limitsStatus(error.message, true); } finally { setBusy(false); }
     });
-    fetch("/calibration/limits").then(check).then(response => response.json())
-      .then(data => renderSavedLimits(data.limits))
-      .catch(error => { $("saved-limits").textContent = `No se pudieron consultar los límites: ${error.message}`; });
+    async function refreshSavedLimits(afterSave = false) {
+      try {
+        const response = await check(await fetch("/calibration/limits"));
+        const data = await response.json();
+        if (afterSave || !savedLimitsChanged) renderSavedLimits(data);
+      } catch (error) {
+        if (!savedLimitsChanged) $("saved-limits").textContent = `No se pudieron consultar los límites: ${error.message}`;
+      }
+    }
+    refreshSavedLimits();
+    async function moveAbsolute(target) {
+      const response = await check(await fetch("/calibration/absolute", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...credentials(), ...target})
+      }));
+      return response.json();
+    }
+    function presetStatus(message, error = false) {
+      const element = $("preset-status");
+      element.hidden = false;
+      element.textContent = message;
+      element.classList.toggle("error", error);
+    }
+    document.querySelectorAll("[data-limit-preset]").forEach(button => {
+      button.addEventListener("click", async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          presetStatus("Enviando movimiento al preset...");
+          const result = await moveAbsolute({limit_preset: button.dataset.limitPreset});
+          presetStatus(`Destino enviado: Pan ${result.pan} · Tilt ${result.tilt}. La cámara podría seguir moviéndose.`);
+        } catch (error) { presetStatus(error.message, true); } finally { setBusy(false); }
+      });
+    });
     $("absolute-form").addEventListener("submit", async event => {
       event.preventDefault();
       if (busy || !event.currentTarget.reportValidity()) return;
@@ -243,12 +352,7 @@
           throw new Error("Pan y tilt deben estar entre -1 y 1.");
         }
         status("Enviando movimiento absoluto...");
-        const response = await check(await fetch("/calibration/absolute", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({...credentials(), pan, tilt})
-        }));
-        const result = await response.json();
+        const result = await moveAbsolute({pan, tilt});
         const limited = result.limited_axes?.length
           ? ` Destino limitado en ${result.limited_axes.join(" y ")}: pan ${result.pan}, tilt ${result.tilt}.` : "";
         status(result.message + limited + " Consulta la posición de nuevo cuando termine.");
@@ -316,25 +420,29 @@
     window.addEventListener("pagehide", () => { ++streamGeneration; if (peer) peer.close(); });
     window.addEventListener("pageshow", event => { if (event.persisted) connectVideo(); });
     connectVideo();
-    async function move(x, y) {
+    async function move(x, y, frigateMode = false) {
       if (busy) return;
       setBusy(true);
       try {
-        status(`Movimiento FOV: x=${x.toFixed(3)}, y=${y.toFixed(3)}. Capturando antes y después...`);
-        const response = await check(await fetch("/calibration/move", {
+        status(frigateMode ? "Probando ContinuousMove y Stop..." : `Movimiento FOV: x=${x.toFixed(3)}, y=${y.toFixed(3)}.`);
+        const path = frigateMode ? "/calibration/manual-move" : "/calibration/move";
+        const displacement = frigateMode ? {x, y} : {x, y, snapshots: false};
+        const response = await check(await fetch(path, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({...credentials(), x, y})
+          body: JSON.stringify({...credentials(), ...displacement})
         }));
         const result = await response.json();
-        $("before").src = result.before;
-        $("after").src = result.after;
         try {
           await readPosition();
           const limited = result.limited_axes?.length
             ? ` Movimiento limitado en ${result.limited_axes.join(" y ")}.` : "";
-          const progress = result.may_still_move ? " La cámara puede seguir moviéndose; la imagen posterior puede ser intermedia." : "";
-          status(`Orden enviada: x=${result.x.toFixed(3)}, y=${result.y.toFixed(3)}.${limited}${progress}`);
+          const progress = result.may_still_move ? " La cámara puede seguir moviéndose." : "";
+          if (frigateMode) {
+            status(result.moved ? "ContinuousMove y Stop confirmados." : "La prueba terminó sin desplazamiento.");
+          } else {
+            status(`Orden enviada: x=${result.x.toFixed(3)}, y=${result.y.toFixed(3)}.${limited}${progress}`);
+          }
         } catch (error) {
           status(`Movimiento completado, pero no se pudo consultar la posición: ${error.message}`, true);
         }
@@ -348,11 +456,28 @@
       move(x, y);
     });
     document.querySelectorAll("[data-x]").forEach(button => button.addEventListener("click", () => {
+      const {x, y} = button.dataset;
+      if ($("frigate-mode").checked) return move(Number(x), Number(y), true);
       const step = Number($("step").value);
       if (!Number.isFinite(step) || step <= 0.01 || step > 1) return status("El paso debe ser mayor que 0.01 y como máximo 1.", true);
-      move(Number(button.dataset.x) * step, Number(button.dataset.y) * step);
+      return move(Number(x) * step, Number(y) * step);
     }));
     const measuredScales = {pan: null, tilt: null};
+    let savedScalesChanged = false;
+    function renderSavedFovScales(scales) {
+      $("saved-fov-scales").textContent = scales
+        ? `Escalas FOV guardadas (unidades ONVIF por FOV) · Pan ${scales.pan_units_per_fov} · Tilt ${scales.tilt_units_per_fov}`
+        : "Sin escalas FOV guardadas para esta cámara.";
+      $("saved-fov-scales").classList.remove("error");
+    }
+    fetch("/calibration/fov-absolute").then(check).then(response => response.json())
+      .then(data => { if (!savedScalesChanged) renderSavedFovScales(data.fov_absolute); })
+      .catch(error => {
+        if (savedScalesChanged) return;
+        const element = $("saved-fov-scales");
+        element.textContent = `No se pudieron consultar las escalas FOV: ${error.message}`;
+        element.classList.add("error");
+      });
     function measureStatus(message, error = false) {
       $("measure-status").textContent = message;
       $("measure-status").classList.toggle("error", error);
@@ -434,13 +559,119 @@
           tilt_units_per_fov: measuredScales.tilt.maximum * 1.5 * Math.sign(measuredScales.tilt.units_per_fov)
         };
         measureStatus("Guardando escalas medidas...");
-        await check(await fetch("/calibration/fov-absolute", {
+        const response = await check(await fetch("/calibration/fov-absolute", {
           method: "POST", headers: {"Content-Type": "application/json"},
           body: JSON.stringify({...credentials(), fov_absolute})
         }));
+        const saved = await response.json();
+        savedScalesChanged = true;
+        renderSavedFovScales(saved.fov_absolute);
+        savedLimitsChanged = true;
+        await refreshSavedLimits(true);
         measureStatus("Escalas medidas guardadas y aplicadas. Verifica los movimientos con precaución.");
       } catch (error) { measureStatus(error.message, true); } finally { setBusy(false); }
     });
+    const yamlEditor = $("camera-yaml");
+    let yamlDocument = null;
+    let yamlValid = false;
+    let yamlConflict = false;
+    let yamlSaving = false;
+    let yamlValidationTimer;
+    function yamlStatus(message, error = false) {
+      $("yaml-status").textContent = message;
+      $("yaml-status").classList.toggle("error", error);
+    }
+    function yamlDirty() {
+      return yamlDocument !== null && yamlEditor.value !== yamlDocument.yaml;
+    }
+    function updateYamlSave() {
+      $("save-yaml").disabled = busy || !yamlDirty() || !yamlValid || yamlConflict;
+      yamlEditor.readOnly = yamlSaving || yamlDocument === null;
+    }
+    function showYaml(file, message) {
+      yamlDocument = file;
+      yamlEditor.value = file.yaml;
+      yamlValid = false;
+      yamlConflict = false;
+      yamlStatus(message);
+      updateYamlSave();
+    }
+    async function refreshYaml(discardDraft = false) {
+      if (yamlSaving) return;
+      const previous = yamlDocument;
+      try {
+        const response = await check(await fetch("/calibration/config", {cache: "no-store"}));
+        const file = await response.json();
+        if (yamlSaving || previous !== yamlDocument || (!discardDraft && previous?.revision === file.revision)) return;
+        if (!discardDraft && yamlDirty()) {
+          yamlConflict = true;
+          yamlStatus("El archivo cambió en otra sesión. Copia tus cambios antes de recargar.", true);
+          updateYamlSave();
+        } else {
+          showYaml(file, "Archivo actualizado. Usa Guardar para aplicar tus cambios.");
+        }
+      } catch (error) {
+        if (!yamlSaving && previous === yamlDocument && (!yamlDocument || discardDraft)) yamlStatus(error.message, true);
+      }
+    }
+    yamlEditor.addEventListener("input", () => {
+      clearTimeout(yamlValidationTimer);
+      yamlValid = false;
+      updateYamlSave();
+      if (yamlConflict) return;
+      if (!yamlDirty()) {
+        yamlStatus("Archivo actualizado.");
+        return;
+      }
+      yamlStatus("Comprobando YAML...");
+      const draft = yamlEditor.value;
+      yamlValidationTimer = setTimeout(async () => {
+        try {
+          await check(await fetch("/calibration/config/validate", {
+            method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({yaml: draft})
+          }));
+          if (draft !== yamlEditor.value || yamlConflict || yamlSaving) return;
+          yamlValid = true;
+          yamlStatus("YAML válido. Cambios pendientes de guardar.");
+        } catch (error) {
+          if (draft === yamlEditor.value && !yamlConflict && !yamlSaving) yamlStatus(error.message, true);
+        }
+        updateYamlSave();
+      }, 350);
+    });
+    $("reload-yaml").addEventListener("click", () => {
+      if (!yamlDirty() || confirm("¿Descartar los cambios locales y cargar el archivo guardado?")) refreshYaml(true);
+    });
+    $("save-yaml").addEventListener("click", async () => {
+      if (busy || !yamlDirty() || !yamlValid || yamlConflict) return;
+      yamlSaving = true;
+      setBusy(true);
+      yamlStatus("Guardando cameras.yaml...");
+      try {
+        const response = await check(await fetch("/calibration/config", {
+          method: "PUT", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({yaml: yamlEditor.value, revision: yamlDocument.revision})
+        }));
+        const file = await response.json();
+        showYaml(file, file.restart_required
+          ? "Archivo guardado. Reinicia el proxy para aplicar los cambios de cámaras, direcciones o puertos."
+          : "Archivo guardado y configuración aplicada.");
+        const [limits, scales] = await Promise.allSettled(
+          ["/calibration/limits", "/calibration/fov-absolute"].map(async path => (await check(await fetch(path))).json())
+        );
+        if (limits.status === "fulfilled") {
+          savedLimitsChanged = true;
+          renderSavedLimits(limits.value);
+        }
+        if (scales.status === "fulfilled") {
+          savedScalesChanged = true;
+          renderSavedFovScales(scales.value.fov_absolute);
+        }
+      } catch (error) { yamlStatus(error.message, true); }
+      finally { yamlSaving = false; setBusy(false); }
+    });
+    refreshYaml();
+    setInterval(() => { if (!document.hidden) refreshYaml(); }, 3000);
   </script>
 </body>
 </html>

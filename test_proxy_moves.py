@@ -15,6 +15,15 @@ RELATIVE_MOVE = f"""<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHE
 <s:Body><t:RelativeMove><t:ProfileToken>profile_1</t:ProfileToken>
 <t:Translation><tt:PanTilt x="-0.1" y="-0.5"/></t:Translation>
 </t:RelativeMove></s:Body></s:Envelope>"""
+GOTO_PRESET = f"""<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">
+<s:Body><t:GotoPreset><t:ProfileToken>profile&amp;1</t:ProfileToken>
+<t:PresetToken>RelativeMove&amp;home</t:PresetToken>
+<t:Speed><tt:PanTilt x="0.5" y="0.5"/></t:Speed>
+</t:GotoPreset></s:Body></s:Envelope>"""
+CONTINUOUS_MOVE = f"""<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">
+<s:Body><t:ContinuousMove><t:ProfileToken>profile&amp;1</t:ProfileToken>
+<t:Velocity><tt:PanTilt x="1" y="1"/></t:Velocity><t:Timeout>PT0.05S</t:Timeout>
+</t:ContinuousMove></s:Body></s:Envelope>"""
 
 
 class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
@@ -81,9 +90,10 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
 
     async def perform_limited_request(self, body, positions, limits=None, sequential=True,
                                       bodies=None, scale=None, failed_operation=None, durations=None,
-                                      motion_config=None):
+                                      motion_config=None, presets="", stop_during=None, hang_operation=None):
         requests = []
         positions = iter(positions)
+        stop_ready, stop_received = asyncio.Event(), asyncio.Event()
 
         class FakeUpstream:
             def __init__(self, **kwargs):
@@ -98,6 +108,13 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             async def request(self, method, url, content, headers):
                 operation = proxy.get_soap_operation(content)
                 requests.append(operation)
+                if operation == stop_during:
+                    stop_ready.set()
+                    await stop_received.wait()
+                if operation == "Stop":
+                    stop_received.set()
+                if operation == hang_operation:
+                    await asyncio.Event().wait()
                 if bodies is not None:
                     bodies.append(ET.fromstring(content))
                 if operation == "GetStatus":
@@ -111,6 +128,8 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
                                '</tt:Position></t:PTZStatus></t:GetStatusResponse>')
                 elif operation == failed_operation:
                     payload = "<s:Fault/>"
+                elif operation == "GetPresets":
+                    payload = f"<t:GetPresetsResponse>{presets}</t:GetPresetsResponse>"
                 else:
                     payload = f"<t:{operation}Response/>"
                 xml = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">'
@@ -132,7 +151,21 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
                                      base_url="http://proxy") as client:
             with patch.object(proxy.httpx, "AsyncClient", FakeUpstream), \
                  patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
-                response = await client.post("/onvif/service", content=body)
+                if stop_during:
+                    move = asyncio.create_task(client.post("/onvif/service", content=body))
+                    try:
+                        await asyncio.wait_for(stop_ready.wait(), timeout=1)
+                        stop_body = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}"><s:Body>'
+                                     '<t:Stop><t:ProfileToken>profile&amp;1</t:ProfileToken></t:Stop>'
+                                     '</s:Body></s:Envelope>')
+                        stopped = await client.post("/onvif/service", content=stop_body)
+                        self.assertEqual(stopped.status_code, 200)
+                        response = await move
+                    finally:
+                        if not move.done():
+                            move.cancel()
+                else:
+                    response = await client.post("/onvif/service", content=body)
                 if durations is not None:
                     durations.extend(call.args[0] for call in sleep.call_args_list)
         return response, requests
@@ -283,12 +316,77 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop"])
 
     async def test_moves_that_cannot_be_bounded_are_rejected(self):
-        for operation, position in (("ContinuousMove", ""), ("GotoPreset", "")):
+        for operation in ("GotoHomePosition", "GeoMove"):
             body = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">'
-                    f'<s:Body><t:{operation}>{position}</t:{operation}></s:Body></s:Envelope>')
+                    f'<s:Body><t:{operation}/></s:Body></s:Envelope>')
             response, requests = await self.perform_limited_request(body, [])
             self.assertEqual(response.status_code, 502)
             self.assertEqual(requests, [])
+
+    async def test_manual_move_caps_speed_and_leaves_fixed_tilt_stationary(self):
+        bounds = {"pan_min": -0.05, "pan_max": 0.25, "tilt_min": -1, "tilt_max": -1}
+        scale = {"pan_units_per_fov": -0.7, "tilt_units_per_fov": 2.9}
+        bodies = []
+        response, requests = await self.perform_limited_request(
+            CONTINUOUS_MOVE, [(0.2, -1)], limits=bounds, scale=scale, bodies=bodies)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(proxy.get_soap_operation(response.content), "ContinuousMoveResponse")
+        self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop"])
+        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.8", "y": "0.0"})
+        for root in bodies:
+            self.assertEqual(root.findtext(f".//{{{PTZ}}}ProfileToken"), "profile&1")
+
+    async def test_manual_move_is_noop_at_limit_and_stop_cancels_pending_move(self):
+        body = CONTINUOUS_MOVE.replace('y="1"', 'y="0"')
+        response, requests = await self.perform_limited_request(body, [(0.5, 0)])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(requests, ["GetStatus"])
+
+        for stage, expected in (
+            ("GetStatus", ["GetStatus", "Stop"]),
+            ("ContinuousMove", ["GetStatus", "ContinuousMove", "Stop", "Stop"]),
+        ):
+            with self.subTest(stage=stage):
+                response, requests = await self.perform_limited_request(body, [(0, 0)], stop_during=stage)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(requests, expected)
+
+    def test_manual_pulse_shortens_duration_using_direction_and_position(self):
+        bounds = {"pan_min": -0.05, "pan_max": 0.25, "tilt_min": -1, "tilt_max": -1}
+        scale = {"pan_units_per_fov": -0.7, "tilt_units_per_fov": 2.9}
+        vx, vy, duration = proxy.manual_pulse((0.2, 1), 0.25, (0, -1), bounds, scale, {"pan_seconds": 1.1})
+        self.assertEqual((vx, vy), (0.2, 0))
+        self.assertAlmostEqual(duration, 0.05 * 1.1 / 0.7)
+
+    async def test_manual_pulse_sends_stop_even_without_move_confirmation(self):
+        response, requests = await self.perform_limited_request(
+            CONTINUOUS_MOVE, [(0, 0)], hang_operation="ContinuousMove")
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop"])
+
+    async def test_preset_inside_limits_is_forwarded_with_original_speed_and_tokens(self):
+        presets = ('<t:Preset token="RelativeMove&amp;home"><tt:PTZPosition>'
+                   '<tt:PanTilt x="0.5" y="-0.5"/></tt:PTZPosition></t:Preset>')
+        bodies = []
+        response, requests = await self.perform_limited_request(GOTO_PRESET, [], bodies=bodies, presets=presets)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(requests, ["GetPresets", "GotoPreset"])
+        self.assertEqual(bodies[0].find(f".//{{{PTZ}}}ProfileToken").text, "profile&1")
+        self.assertEqual(ET.tostring(bodies[1]), ET.tostring(ET.fromstring(GOTO_PRESET)))
+
+    async def test_preset_is_rejected_if_its_destination_cannot_be_verified(self):
+        for position in ("", '<tt:PanTilt x="0.51" y="0"/>',
+                         '<tt:PanTilt x="nan" y="0"/>',
+                         '<tt:PanTilt x="0" y="0" space="urn:other"/>'):
+            with self.subTest(position=position):
+                presets = ('<t:Preset token="RelativeMove&amp;home">'
+                           f"<tt:PTZPosition>{position}</tt:PTZPosition></t:Preset>")
+                response, requests = await self.perform_limited_request(GOTO_PRESET, [], presets=presets)
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(requests, ["GetPresets"])
+        response, requests = await self.perform_limited_request(GOTO_PRESET, [], failed_operation="GetPresets")
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(requests, ["GetPresets"])
 
     async def test_absolute_move_outside_limits_is_clamped(self):
         body = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">'
