@@ -13,6 +13,8 @@ from contextlib import AsyncExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 from xml.sax.saxutils import escape
+from xml.dom import minidom
+from xml.parsers.expat import ExpatError
 
 import httpx
 import uvicorn
@@ -57,6 +59,19 @@ ONVIF_DIAGNOSTIC_OPERATIONS = {
 }
 PAN_TILT_POSITION_SPACE = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
 PAN_TILT_VELOCITY_SPACE = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"
+FOV_TRANSLATION_SPACE = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov"
+PTZ_CONFIGURATION_ORDER = (
+    "Name", "UseCount", "NodeToken", "DefaultAbsolutePantTiltPositionSpace",
+    "DefaultAbsoluteZoomPositionSpace", "DefaultRelativePanTiltTranslationSpace",
+    "DefaultRelativeZoomTranslationSpace", "DefaultContinuousPanTiltVelocitySpace",
+    "DefaultContinuousZoomVelocitySpace", "DefaultPTZSpeed", "DefaultPTZTimeout",
+    "PanTiltLimits", "ZoomLimits", "Extension",
+)
+PTZ_SPACES_ORDER = (
+    "AbsolutePanTiltPositionSpace", "AbsoluteZoomPositionSpace", "RelativePanTiltTranslationSpace",
+    "RelativeZoomTranslationSpace", "ContinuousPanTiltVelocitySpace", "ContinuousZoomVelocitySpace",
+    "PanTiltSpeedSpace", "ZoomSpeedSpace", "Extension",
+)
 MAX_MANUAL_PULSE_SECONDS = 0.25
 FRIGATE_ARROW_SPEED = 0.5
 
@@ -521,17 +536,49 @@ def extract_soap_parts(xml_bytes: bytes):
     return security_xml, profile_token, dx, dy
 
 
-def inject_fov_capability(xml_text: str) -> str:
-    fov_block = """
-    <tt:RelativePanTiltTranslationSpace>
-      <tt:URI>http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov</tt:URI>
-      <tt:XRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:XRange>
-      <tt:YRange><tt:Min>-1.0</tt:Min><tt:Max>1.0</tt:Max></tt:YRange>
-    </tt:RelativePanTiltTranslationSpace>
-    """
-    if "TranslationSpaceFov" not in xml_text and "<tt:Spaces>" in xml_text:
-        xml_text = xml_text.replace("<tt:Spaces>", f"<tt:Spaces>{fov_block}", 1)
-    return xml_text
+def order_schema_children(parent, order):
+    children = [node for node in parent.childNodes if node.namespaceURI == SCHEMA_NS and node.localName in order]
+    ordered = sorted(children, key=lambda node: order.index(node.localName))
+    for original, replacement in zip(children, ordered, strict=True):
+        if original is not replacement:
+            parent.replaceChild(replacement.cloneNode(deep=True), original)
+    return children != ordered
+
+
+def normalize_ptz_response(xml_text: str, operation: str) -> str:
+    try:
+        doc = minidom.parseString(xml_text)
+    except ExpatError:
+        return xml_text
+    with doc:
+        changed = False
+        if operation == "GetProfiles":
+            for config in doc.getElementsByTagNameNS(SCHEMA_NS, "PTZConfiguration"):
+                changed |= order_schema_children(config, PTZ_CONFIGURATION_ORDER)
+        else:
+            for spaces in doc.getElementsByTagNameNS(SCHEMA_NS, "Spaces"):
+                if spaces.parentNode.namespaceURI != PTZ_NS or spaces.parentNode.localName != "PTZConfigurationOptions":
+                    continue
+                relative_spaces = spaces.getElementsByTagNameNS(SCHEMA_NS, "RelativePanTiltTranslationSpace")
+                if not any(FOV_TRANSLATION_SPACE == "".join(
+                    node.data for node in uri.childNodes if node.nodeType == node.TEXT_NODE
+                ).strip() for space in relative_spaces for uri in space.getElementsByTagNameNS(SCHEMA_NS, "URI")):
+                    prefix = f"{spaces.prefix}:" if spaces.prefix else ""
+                    fov = doc.createElementNS(SCHEMA_NS, f"{prefix}RelativePanTiltTranslationSpace")
+                    uri = doc.createElementNS(SCHEMA_NS, f"{prefix}URI")
+                    uri.appendChild(doc.createTextNode(FOV_TRANSLATION_SPACE))
+                    fov.appendChild(uri)
+                    for axis in ("XRange", "YRange"):
+                        bounds = doc.createElementNS(SCHEMA_NS, f"{prefix}{axis}")
+                        for label, value in (("Min", "-1.0"), ("Max", "1.0")):
+                            bound = doc.createElementNS(SCHEMA_NS, f"{prefix}{label}")
+                            bound.appendChild(doc.createTextNode(value))
+                            bounds.appendChild(bound)
+                        fov.appendChild(bounds)
+                    spaces.appendChild(fov)
+                    changed = True
+                changed |= order_schema_children(spaces, PTZ_SPACES_ORDER)
+        return doc.toxml() if changed else xml_text
 
 
 def rewrite_service_xaddrs(xml_text: str, proxy_host: str) -> str:
@@ -1667,7 +1714,6 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     @app.api_route("/{path:path}", methods=["POST", "GET"])
     async def onvif_proxy(request: Request, path: str):
         body = await request.body()
-        body_str = body.decode("utf-8", errors="ignore")
         operation = get_soap_operation(body) or get_soap_action(request.headers)
         operation_label = f" operación={operation}" if operation else ""
         logger.info(
@@ -1852,9 +1898,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             )
             resp_text = rewrite_service_xaddrs(resp_text, proxy_host)
 
-            if "GetConfigurationOptions" in body_str:
-                logger.info(f"[{cam_name}] Inyectando soporte TranslationSpaceFov para Frigate")
-                resp_text = inject_fov_capability(resp_text)
+            if resp.is_success and operation in ("GetProfiles", "GetConfigurationOptions"):
+                resp_text = normalize_ptz_response(resp_text, operation)
 
             log_proxy_response(cam_name, resp.status_code, resp_text)
             return Response(

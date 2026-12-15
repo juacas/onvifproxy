@@ -467,6 +467,48 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             ("GetProfiles", "http://fake-camera:2020/media/custom?channel=1"),
         ])
 
+    async def test_proxy_returns_ptz_profiles_and_spaces_in_schema_order(self):
+        relative = f"<tt:URI>{proxy.FOV_TRANSLATION_SPACE}</tt:URI>"
+        responses = {
+            "GetProfiles": (f'<trt:GetProfilesResponse xmlns:trt="{MEDIA}"><trt:Profiles token="p">'
+                            '<tt:PTZConfiguration token="cfg"><tt:Name>PTZ</tt:Name><tt:NodeToken>n</tt:NodeToken>'
+                            '<tt:DefaultContinuousPanTiltVelocitySpace>continuous</tt:DefaultContinuousPanTiltVelocitySpace>'
+                            '<tt:DefaultRelativePanTiltTranslationSpace>relative</tt:DefaultRelativePanTiltTranslationSpace>'
+                            '</tt:PTZConfiguration></trt:Profiles></trt:GetProfilesResponse>'),
+            "GetConfigurationOptions": (
+                f'<t:GetConfigurationOptionsResponse xmlns:t="{PTZ}"><t:PTZConfigurationOptions><tt:Spaces>'
+                '<tt:AbsoluteZoomPositionSpace/><tt:AbsolutePanTiltPositionSpace/>'
+                f'<tt:RelativePanTiltTranslationSpace>{relative}</tt:RelativePanTiltTranslationSpace>'
+                '</tt:Spaces></t:PTZConfigurationOptions></t:GetConfigurationOptionsResponse>'
+            ),
+        }
+        for operation, namespace, parent, expected in (
+            ("GetProfiles", MEDIA, "PTZConfiguration",
+             ["Name", "NodeToken", "DefaultRelativePanTiltTranslationSpace", "DefaultContinuousPanTiltVelocitySpace"]),
+            ("GetConfigurationOptions", PTZ, "Spaces",
+             ["AbsolutePanTiltPositionSpace", "AbsoluteZoomPositionSpace", "RelativePanTiltTranslationSpace"]),
+        ):
+            with self.subTest(operation=operation):
+                envelope = f'<s:Envelope xmlns:s="{SOAP}" xmlns:tt="{SCHEMA}"><s:Body>'
+                reply = envelope + responses[operation] + "</s:Body></s:Envelope>"
+                request = envelope + f'<q:{operation} xmlns:q="{namespace}"/></s:Body></s:Envelope>'
+                upstream = AsyncMock(return_value=httpx.Response(200, content=reply))
+                with patch.object(proxy, "request_upstream", upstream):
+                    response = await self.client.post("/onvif/service", content=request)
+                self.assertEqual(response.status_code, 200, response.text)
+                children = ET.fromstring(response.content).find(f".//{{{SCHEMA}}}{parent}")
+                self.assertEqual([node.tag.rsplit("}", 1)[-1] for node in children], expected)
+                if operation == "GetConfigurationOptions":
+                    self.assertEqual(response.text.count(proxy.FOV_TRANSLATION_SPACE), 1)
+
+        without_fov = responses["GetConfigurationOptions"].replace(
+            f"<tt:RelativePanTiltTranslationSpace>{relative}</tt:RelativePanTiltTranslationSpace>", "",
+        ).replace("tt:", "schema:").replace("xmlns:tt=", "xmlns:schema=")
+        document = f'<s:Envelope xmlns:s="{SOAP}" xmlns:schema="{SCHEMA}"><s:Body>{without_fov}</s:Body></s:Envelope>'
+        fixed = ET.fromstring(proxy.normalize_ptz_response(document, "GetConfigurationOptions"))
+        self.assertEqual(fixed.findtext(f".//{{{SCHEMA}}}RelativePanTiltTranslationSpace/{{{SCHEMA}}}URI"),
+                         proxy.FOV_TRANSLATION_SPACE)
+
     async def test_onvif_debug_preserves_fault_and_redacts_security(self):
         fault = (f'<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value>'
                  '<s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code>'
