@@ -12,6 +12,8 @@ import onvif_fov_proxy as proxy
 
 
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
+DEVICE = "http://www.onvif.org/ver10/device/wsdl"
+MEDIA = "http://www.onvif.org/ver10/media/wsdl"
 PTZ = "http://www.onvif.org/ver20/ptz/wsdl"
 SCHEMA = "http://www.onvif.org/ver10/schema"
 WSSE = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"
@@ -110,6 +112,12 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root.find(f".//{{{WSSE}}}Username").text, "cam-user")
         self.assertNotIn("cam-secret", ET.tostring(root, encoding="unicode"))
         self.assertEqual(root.find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
+        commands = [call for call in self.calls if call[0] != "snapshot"]
+        nonces = [body.findtext(f".//{{{WSSE}}}Nonce") for _, body in commands]
+        self.assertNotIn(None, nonces)
+        self.assertEqual(len(set(nonces)), len(commands))
+        for (operation, _), headers in zip(commands, self.call_headers, strict=True):
+            self.assertIn(f'action="{PTZ}/{operation}"', headers["content-type"])
 
     async def test_invalid_fov_does_not_move(self):
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
@@ -425,6 +433,163 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         })
         self.assertEqual(self.calls[0][0], "GetStatus")
         self.assertEqual(self.calls[0][1].find(f".//{{{PTZ}}}ProfileToken").text, "p&1")
+
+    async def test_profiles_use_advertised_media_path_on_configured_camera(self):
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            self.calls.append((operation, url))
+            if url.endswith("/onvif/device_service"):
+                return httpx.Response(404)
+            if operation == "GetCapabilities":
+                body = (f'<d:GetCapabilitiesResponse xmlns:d="{DEVICE}"><d:Capabilities>'
+                        '<tt:Media><tt:XAddr>http://reported-camera:9999/media/custom?channel=1</tt:XAddr>'
+                        '</tt:Media></d:Capabilities></d:GetCapabilitiesResponse>')
+            else:
+                body = (f'<m:GetProfilesResponse xmlns:m="{MEDIA}">'
+                        '<m:Profiles token="p&amp;1"><tt:Name>Principal</tt:Name>'
+                        '<tt:PTZConfiguration token="ptz1"/></m:Profiles>'
+                        '<m:Profiles token="sub"><tt:Name>Secundario</tt:Name></m:Profiles>'
+                        '</m:GetProfilesResponse>')
+            return httpx.Response(200, content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:tt="{SCHEMA}"><s:Body>{body}</s:Body></s:Envelope>'
+            ))
+
+        with patch.object(proxy, "request_upstream", side_effect=upstream):
+            response = await self.client.post("/calibration/profiles", json={"username": "u", "password": "p"})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"profiles": [
+            {"token": "p&1", "name": "Principal", "ptz": True},
+            {"token": "sub", "name": "Secundario", "ptz": False},
+        ]})
+        self.assertEqual(self.calls, [
+            ("GetCapabilities", "http://fake-camera:2020/onvif/device_service"),
+            ("GetCapabilities", "http://fake-camera:2020/onvif/service"),
+            ("GetProfiles", "http://fake-camera:2020/media/custom?channel=1"),
+        ])
+
+    async def test_onvif_debug_preserves_fault_and_redacts_security(self):
+        fault = (f'<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value>'
+                 '<s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code>'
+                 '<s:Detail><Username>echoed-user</Username></s:Detail></s:Fault></s:Body></s:Envelope>')
+        upstream = AsyncMock(return_value=httpx.Response(
+            400, content=fault, headers={"content-type": "application/soap+xml"},
+        ))
+        account = {"username": "cam-user", "password": "cam-secret", "profile": "p&1"}
+        with patch.object(proxy, "request_upstream", upstream):
+            response = await self.client.post("/calibration/onvif", json={**account, "operation": "GetStatus"})
+            rejected = await self.client.post("/calibration/onvif", json={**account, "operation": "ContinuousMove"})
+        self.assertEqual(rejected.status_code, 400)
+        self.assertEqual(upstream.await_count, 1)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        trace = response.json()
+        self.assertIn("credenciales", trace["error"])
+        exchange, = trace["exchanges"]
+        self.assertEqual(exchange["status"], 400)
+        self.assertEqual(exchange["url"], "http://fake-camera:2020/onvif/service")
+        self.assertIn("p&amp;1", exchange["request"])
+        self.assertIn("ter:NotAuthorized", exchange["response"])
+        self.assertIn("[REDACTED]", exchange["request"])
+        self.assertNotIn("cam-user", response.text)
+        self.assertNotIn("cam-secret", response.text)
+        self.assertNotIn("echoed-user", response.text)
+        raw_request = ET.fromstring(upstream.await_args.args[4])
+        nonce = raw_request.findtext(f".//{{{WSSE}}}Nonce")
+        digest = raw_request.findtext(f".//{{{WSSE}}}Password")
+        self.assertNotIn(nonce, response.text)
+        self.assertNotIn(digest, response.text)
+
+    async def test_onvif_debug_sends_native_moves_and_displays_camera_response(self):
+        account = {"username": "u", "password": "p", "profile": "p&1", "pan": -0.5, "tilt": 0.25}
+        with patch.object(proxy.httpx, "AsyncClient", self.fake):
+            for operation, vector in (("AbsoluteMove", "Position"), ("RelativeMove", "Translation")):
+                with self.subTest(operation=operation):
+                    response = await self.client.post("/calibration/onvif", json={**account, "operation": operation})
+                    self.assertEqual(response.status_code, 200, response.text)
+                    result = response.json()
+                    self.assertIsNone(result["error"])
+                    exchange, = result["exchanges"]
+                    self.assertEqual(exchange["status"], 200)
+                    self.assertIn(f"{operation}Response", exchange["response"])
+                    request = ET.fromstring(exchange["request"])
+                    self.assertEqual(request.findtext(f".//{{{PTZ}}}ProfileToken"), "p&1")
+                    self.assertEqual(request.find(f".//{{{PTZ}}}{vector}/{{{SCHEMA}}}PanTilt").attrib,
+                                     {"x": "-0.5", "y": "0.25"})
+        self.assertEqual([operation for operation, _ in self.calls], ["AbsoluteMove", "RelativeMove"])
+        relative_space = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationGenericSpace"
+        with patch.object(proxy.httpx, "AsyncClient", self.fake):
+            explicit = await self.client.post("/calibration/onvif", json={
+                **account, "operation": "RelativeMove", "space": relative_space,
+            })
+        self.assertIsNone(explicit.json()["error"])
+        translation = self.calls[-1][1].find(f".//{{{PTZ}}}Translation/{{{SCHEMA}}}PanTilt")
+        self.assertEqual(translation.get("space"), relative_space)
+
+        self.fail_operation = "AbsoluteMove"
+        with patch.object(proxy.httpx, "AsyncClient", self.fake):
+            rejected = await self.client.post("/calibration/onvif", json={**account, "operation": "AbsoluteMove"})
+        self.assertIn("SOAP Fault", rejected.json()["error"])
+        self.assertIn("<s:Fault", rejected.json()["exchanges"][0]["response"])
+
+    async def test_onvif_debug_moves_respect_limits_and_validate_coordinates(self):
+        app = proxy.create_camera_app("test", {
+            "ip": "fake-camera", "proxy_port": 8211,
+            "ptz_limits": {"pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.8, "tilt_max": 0.8},
+        })
+        account = {"username": "u", "password": "p", "profile": "p", "pan": 0.9, "tilt": 0.25}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy:8211") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                absolute = await client.post("/calibration/onvif", json={**account, "operation": "AbsoluteMove"})
+                relative = await client.post("/calibration/onvif", json={**account, "operation": "RelativeMove"})
+                invalid = await client.post("/calibration/onvif", json={**account, "operation": "AbsoluteMove", "pan": True})
+        self.assertIsNone(absolute.json()["error"])
+        target = self.calls[0][1].find(f".//{{{PTZ}}}Position/{{{SCHEMA}}}PanTilt")
+        self.assertEqual(target.attrib, {"x": "0.5", "y": "0.25", "space": proxy.PAN_TILT_POSITION_SPACE})
+        self.assertIn("límites PTZ", relative.json()["error"])
+        self.assertEqual(relative.json()["exchanges"], [])
+        self.assertEqual(invalid.status_code, 400)
+        self.assertEqual([operation for operation, _ in self.calls], ["AbsoluteMove"])
+
+    async def test_onvif_debug_lists_and_recalls_camera_presets_within_limits(self):
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            self.calls.append((operation, ET.fromstring(content)))
+            presets = ""
+            if operation == "GetPresets":
+                presets = ('<t:Preset token="p&amp;1"><tt:Name>Entrada</tt:Name>'
+                           '<tt:PTZPosition><tt:PanTilt x="0.2" y="0.3"/></tt:PTZPosition></t:Preset>'
+                           '<t:Preset token="far"><tt:Name>Exterior</tt:Name>'
+                           '<tt:PTZPosition><tt:PanTilt x="0.9" y="0"/></tt:PTZPosition></t:Preset>')
+            return httpx.Response(200, content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">'
+                f'<s:Body><t:{operation}Response>{presets}</t:{operation}Response></s:Body></s:Envelope>'
+            ))
+
+        app = proxy.create_camera_app("test", {
+            "ip": "fake-camera", "proxy_port": 8211, "ptz_path": "/onvif/ptz_service",
+            "ptz_limits": {"pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.5, "tilt_max": 0.5},
+        })
+        account = {"username": "u", "password": "p", "profile": "profile1"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy:8211") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream):
+                listed = await client.post("/calibration/onvif", json={**account, "operation": "GetPresets"})
+                accepted = await client.post("/calibration/onvif", json={
+                    **account, "operation": "GotoPreset", "preset_token": "p&1",
+                })
+                rejected = await client.post("/calibration/onvif", json={
+                    **account, "operation": "GotoPreset", "preset_token": "far",
+                })
+        self.assertEqual(listed.json()["presets"], [
+            {"token": "p&1", "name": "Entrada"}, {"token": "far", "name": "Exterior"},
+        ])
+        self.assertIsNone(accepted.json()["error"])
+        self.assertEqual([item["operation"] for item in accepted.json()["exchanges"]], ["GetPresets", "GotoPreset"])
+        self.assertIn("fuera de los límites PTZ", rejected.json()["error"])
+        self.assertEqual([operation for operation, _ in self.calls],
+                         ["GetPresets", "GetPresets", "GotoPreset", "GetPresets"])
+        move = self.calls[2][1]
+        self.assertEqual(move.findtext(f".//{{{PTZ}}}PresetToken"), "p&1")
+        self.assertEqual(move.findtext(f".//{{{PTZ}}}ProfileToken"), "profile1")
 
     async def test_status_retries_only_transport_errors_with_fresh_security(self):
         self.status_fail_on_calls = {1, 2}
@@ -791,6 +956,8 @@ cameras:
         self.assertIn("Probar TopRight", page.text)
         self.assertIn("Editar cameras.yaml", page.text)
         self.assertIn('role="tab"', page.text)
+        self.assertIn('<select id="profile"', page.text)
+        self.assertIn('id="onvif-tab"', page.text)
         self.assertIn('id="frigate-mode"', page.text)
         self.assertNotIn('id="before"', page.text)
         self.assertNotIn('id="after"', page.text)
