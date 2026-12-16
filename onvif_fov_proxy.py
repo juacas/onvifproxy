@@ -24,7 +24,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError as RoundTripYAMLError
 from starlette.concurrency import run_in_threadpool
 
-from fov_math import calculate_fov_move, calculate_sequential_fov_moves
+from fov_math import EstimatedPosition, calculate_fov_move, calculate_sequential_fov_moves
 from onvif_security import WSSE, username_security
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
@@ -60,6 +60,7 @@ ONVIF_DIAGNOSTIC_OPERATIONS = {
 PAN_TILT_POSITION_SPACE = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/PositionGenericSpace"
 PAN_TILT_VELOCITY_SPACE = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/VelocityGenericSpace"
 FOV_TRANSLATION_SPACE = "http://www.onvif.org/ver10/tptz/PanTiltSpaces/TranslationSpaceFov"
+ESTIMATED_POSITION_SPACE = "urn:onvif-fov-proxy:reference-fov"
 PTZ_CONFIGURATION_ORDER = (
     "Name", "UseCount", "NodeToken", "DefaultAbsolutePantTiltPositionSpace",
     "DefaultAbsoluteZoomPositionSpace", "DefaultRelativePanTiltTranslationSpace",
@@ -240,6 +241,10 @@ def validate_config_document(content):
                 raise ValueError("speed debe ser menor o igual a 1.")
             if "sequential_axes" in cfg and not isinstance(cfg["sequential_axes"], bool):
                 raise ValueError("sequential_axes debe ser booleano.")
+            if "position_reference_preset" in cfg:
+                reference = cfg["position_reference_preset"]
+                if not isinstance(reference, str) or not reference.strip():
+                    raise ValueError("position_reference_preset debe indicar el nombre del preset de referencia.")
         except (ValueError, OverflowError) as exc:
             raise ValueError(f"{name}: {exc}") from exc
     return cameras
@@ -283,6 +288,29 @@ def parse_position(root, *, require_generic_space=False):
         return pan, tilt
     except (KeyError, ValueError) as exc:
         raise LimitError("La cámara no devolvió una posición PanTilt válida.") from exc
+
+
+def update_estimated_position(root, position):
+    status = root.find(f".//{{{PTZ_NS}}}GetStatusResponse/{{{PTZ_NS}}}PTZStatus")
+    if status is None:
+        return
+    vector = status.find(f"{{{SCHEMA_NS}}}Position")
+    if vector is None:
+        vector = ET.Element(f"{{{SCHEMA_NS}}}Position")
+        status.insert(0, vector)
+    pan_tilt = vector.find(f"{{{SCHEMA_NS}}}PanTilt")
+    if pan_tilt is None:
+        pan_tilt = ET.Element(f"{{{SCHEMA_NS}}}PanTilt")
+        vector.insert(0, pan_tilt)
+    pan_tilt.attrib.update(x=str(position[0]), y=str(position[1]), space=ESTIMATED_POSITION_SPACE)
+
+
+def ptz_timeout(text):
+    match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?", text.strip())
+    if match is None or not any(match.groups()):
+        raise ValueError("Timeout de ContinuousMove inválido.")
+    days, hours, minutes, seconds = (float(value or 0) for value in match.groups())
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
 
 
 def parse_camera_move_status(root):
@@ -718,6 +746,10 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     move_lock = camera_locks[cam_name]
     movement_interrupted = asyncio.Event()
     position_samples = {}
+    reference_preset = cfg.get("position_reference_preset")
+    estimate = EstimatedPosition() if reference_preset else None
+    preset_names = {}
+    profile_timeouts = {}
     onvif_port = cfg.get("onvif_port", 2020)
     tapo_base_url = f"http://{cfg['ip']}:{onvif_port}"
 
@@ -743,6 +775,21 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     def mark_native_move(profile_token):
         previous, _ = position_samples.get(profile_token, (None, None))
         position_samples[profile_token] = (previous, asyncio.get_running_loop().time())
+
+    def remember_presets(profile, result):
+        preset_names[profile] = {
+            preset.get("token"): preset.findtext(f"{{{SCHEMA_NS}}}Name", "").strip()
+            for preset in result.findall(f"{{{PTZ_NS}}}Preset") if preset.get("token")
+        }
+
+    def track_preset_recall(profile, token):
+        if estimate is None:
+            return
+        names = preset_names.get(profile, {})
+        if names.get(token) == reference_preset and list(names.values()).count(reference_preset) == 1:
+            estimate.reset()
+        else:
+            estimate.invalidate()
 
     async def motion_status(client, path, security_header, profile_token, *,
                             soap_namespace=SOAP_NS, incoming_headers=None):
@@ -800,6 +847,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         result_body = result.find(f"{soap}Body/{{{PTZ_NS}}}GetPresetsResponse")
         if result_body is None:
             raise LimitError("La cámara no devolvió una respuesta válida a GetPresets.")
+        if estimate is not None:
+            remember_presets(profile_token, result_body)
         validate_preset_position(result_body, preset_token, limits)
 
     def validate_preset_position(result_body, preset_token, limits):
@@ -824,14 +873,17 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             raise LimitError("El preset está fuera de los límites PTZ.")
 
     async def perform_timed_fov_moves(client, path, headers, security_header, profile_token, dx, dy, moves,
-                                      security_factory=None, *, interruption=None, soap_namespace=SOAP_NS):
+                                      security_factory=None, *, interruption=None, soap_namespace=SOAP_NS,
+                                      exchanges=None, rewrite_actions=False):
         def action_headers(operation):
-            if interruption is not None or security_factory is not None:
+            if interruption is not None or security_factory is not None or rewrite_actions:
                 return onvif_action_headers(soap_namespace, operation, headers)
             return headers
 
         executed = False
         for vx, vy, duration in moves:
+            if estimate is not None and movement_interrupted.is_set():
+                break
             if duration <= 0 or not (vx or vy):
                 continue
             if interruption is None:
@@ -847,10 +899,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             )
             try:
                 loop = asyncio.get_running_loop()
-                deadline = loop.time() + duration
-                send_move = request_upstream(
-                    client, cam_name, f"{tapo_base_url}{path}", "POST",
-                    move_payload.encode("utf-8"), action_headers("ContinuousMove"),
+                started = loop.time()
+                deadline = started + duration
+                completed = False
+                send_move = send_traced_soap(
+                    client, path, "ContinuousMove", move_payload.encode("utf-8"),
+                    action_headers("ContinuousMove"), exchanges,
                 )
                 if interruption is None:
                     response = await send_move
@@ -860,26 +914,40 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 if get_soap_operation(response.content) != "ContinuousMoveResponse":
                     raise RuntimeError(f"[{cam_name}] La cámara no confirmó ContinuousMove")
                 executed = True
+                if estimate is not None:
+                    estimate.start(vx, vy, started, duration, cfg)
                 if interruption is None:
                     await asyncio.sleep(duration)
+                    completed = True
                 else:
                     try:
                         await asyncio.wait_for(interruption.wait(), timeout=max(0, deadline - loop.time()))
                     except asyncio.TimeoutError:
-                        pass
+                        completed = True
+            except (httpx.RequestError, RuntimeError, asyncio.TimeoutError, asyncio.CancelledError):
+                if estimate is not None:
+                    estimate.invalidate()
+                raise
             finally:
                 stop_payload = STOP_TEMPLATE.format(
                     soap_namespace=soap_namespace,
                     security_header=security_factory() if security_factory else security_header,
                     profile_token=profile_token,
                 )
-                stop_response = await request_upstream(
-                    client, cam_name, f"{tapo_base_url}{path}", "POST",
-                    stop_payload.encode("utf-8"), action_headers("Stop"),
-                )
-                stop_response.raise_for_status()
-                if get_soap_operation(stop_response.content) != "StopResponse":
-                    raise RuntimeError(f"[{cam_name}] La cámara no confirmó Stop")
+                stopped = loop.time()
+                try:
+                    stop_response = await send_traced_soap(
+                        client, path, "Stop", stop_payload.encode("utf-8"), action_headers("Stop"), exchanges,
+                    )
+                    stop_response.raise_for_status()
+                    if get_soap_operation(stop_response.content) != "StopResponse":
+                        raise RuntimeError(f"[{cam_name}] La cámara no confirmó Stop")
+                except (httpx.HTTPError, RuntimeError, asyncio.CancelledError):
+                    if estimate is not None:
+                        estimate.invalidate()
+                    raise
+                if estimate is not None:
+                    estimate.stop(deadline if completed else stopped)
                 position_samples.pop(profile_token, None)
         if not executed:
             raise LimitError("No se envió ningún movimiento PTZ.")
@@ -936,11 +1004,10 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         duration = MAX_MANUAL_PULSE_SECONDS
         timeout = command.findtext(f"{{{PTZ_NS}}}Timeout")
         if timeout is not None:
-            match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?)?", timeout.strip())
-            if match is None or not any(match.groups()):
-                raise LimitError("Timeout de ContinuousMove inválido.")
-            days, hours, minutes, seconds = (float(value or 0) for value in match.groups())
-            duration = min(duration, days * 86400 + hours * 3600 + minutes * 60 + seconds)
+            try:
+                duration = min(duration, ptz_timeout(timeout))
+            except ValueError as exc:
+                raise LimitError(str(exc)) from exc
 
         security = root.find(f"{soap}Header/{{{WSSE}}}Security")
         security_header = ET.tostring(security, encoding="unicode") if security is not None else ""
@@ -956,27 +1023,41 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     async def execute_emulated_fov_move(
         client: httpx.AsyncClient, path: str, headers: dict,
         security_header: str, profile_token: str, dx: float, dy: float, *, security_factory=None,
-        authenticate_forwarded=False,
+        authenticate_forwarded=False, absolute=False, soap_namespace=SOAP_NS, exchanges=None,
     ):
         if move_lock.locked():
             logger.debug(f"[{cam_name}] Movimiento descartado: motor ocupado")
             return None
 
         async with move_lock:
+            if estimate is not None:
+                movement_interrupted.clear()
             upstream_status = None
             if authenticate_forwarded:
                 movement_interrupted.clear()
                 try:
                     upstream_status = await motion_status(
-                        client, path, security_header, profile_token, incoming_headers=headers,
+                        client, path, security_header, profile_token,
+                        soap_namespace=soap_namespace, incoming_headers=headers,
                     )
                 except LimitError as exc:
-                    raise LimitError("La cámara no validó la autenticación ONVIF de RelativeMove.") from exc
-                if upstream_status.find(f"./{{{SOAP_NS}}}Body/{{{PTZ_NS}}}GetStatusResponse") is None:
-                    raise LimitError("La cámara no validó la autenticación ONVIF de RelativeMove.")
+                    raise LimitError("La cámara no validó la autenticación del movimiento ONVIF.") from exc
+                if upstream_status.find(f"./{{{soap_namespace}}}Body/{{{PTZ_NS}}}GetStatusResponse") is None:
+                    raise LimitError("La cámara no validó la autenticación del movimiento ONVIF.")
                 if movement_interrupted.is_set():
-                    raise LimitError("Se solicitó Stop mientras se comprobaba RelativeMove.")
+                    raise LimitError("Se solicitó Stop mientras se comprobaba el movimiento.")
             limits = configured_limits(cfg)
+            if absolute:
+                if limits is not None:
+                    raise LimitError("AbsoluteMove estimado es incompatible con los límites absolutos de la cámara.")
+                position = estimate.at(asyncio.get_running_loop().time())
+                if position is None:
+                    await establish_position_reference(
+                        client, path, headers, security_header, profile_token, soap_namespace,
+                        security_factory, exchanges,
+                    )
+                    position = (0.0, 0.0)
+                dx, dy = dx - position[0], dy - position[1]
             limited_axes = set()
             if limits is not None:
                 if any(not math.isfinite(value) or abs(value) > 1 for value in (dx, dy)):
@@ -1023,9 +1104,51 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
 
             await perform_timed_fov_moves(
                 client, path, headers, security_header, profile_token, dx, dy, moves,
-                security_factory=security_factory,
+                security_factory=security_factory, soap_namespace=soap_namespace, exchanges=exchanges,
+                rewrite_actions=absolute,
             )
+            if absolute and movement_interrupted.is_set():
+                raise LimitError("Se interrumpió AbsoluteMove antes de llegar al destino.")
             return limited_axes
+
+    async def establish_position_reference(client, path, headers, security_header, profile_token, soap_namespace,
+                                           security_factory, exchanges):
+        async def request(operation, parameters=""):
+            if movement_interrupted.is_set():
+                raise LimitError("Se interrumpió el retorno al preset de referencia.")
+            security = security_factory() if security_factory is not None else security_header
+            payload = (
+                f'<s:Envelope xmlns:s="{soap_namespace}" xmlns:t="{PTZ_NS}"><s:Header>{security}</s:Header>'
+                f'<s:Body><t:{operation}><t:ProfileToken>{profile_token}</t:ProfileToken>'
+                f'{parameters}</t:{operation}></s:Body></s:Envelope>'
+            )
+            reply = await send_traced_soap(
+                client, path, operation, payload.encode(), onvif_action_headers(soap_namespace, operation, headers),
+                exchanges,
+            )
+            reply.raise_for_status()
+            if get_soap_operation(reply.content) != f"{operation}Response":
+                raise LimitError(f"La cámara no confirmó {operation} durante el retorno al preset.")
+            return ET.fromstring(reply.content)
+
+        result = await request("GetPresets")
+        tokens = [preset.get("token") for preset in result.findall(f".//{{{PTZ_NS}}}GetPresetsResponse/{{{PTZ_NS}}}Preset")
+                  if preset.get("token") and preset.findtext(f"{{{SCHEMA_NS}}}Name", "").strip() == reference_preset]
+        if len(tokens) != 1:
+            raise LimitError(f"No se encontró un único preset de referencia con el nombre {reference_preset}.")
+        await request("GotoPreset", f"<t:PresetToken>{escape(tokens[0])}</t:PresetToken>")
+        try:
+            async with asyncio.timeout(10):
+                while True:
+                    await asyncio.sleep(0.25)
+                    status = parse_camera_move_status(await request("GetStatus"))
+                    if movement_interrupted.is_set():
+                        raise LimitError("Se interrumpió el retorno al preset de referencia.")
+                    if (status["pan_tilt"] or "").upper() == "IDLE":
+                        estimate.reset()
+                        return
+        except TimeoutError as exc:
+            raise LimitError("La cámara no confirmó que se detuvo en el preset de referencia.") from exc
 
     def check_calibration_origin(request: Request):
         origin = request.headers.get("origin")
@@ -1056,27 +1179,48 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             raise HTTPException(503, "ptz_path debe ser una ruta ONVIF absoluta.")
         return path
 
-    async def send_calibration_soap(client, data, path, namespace, operation, command, *, exchanges=None):
-        envelope = ET.Element(f"{{{SOAP_NS}}}Envelope")
-        header = ET.SubElement(envelope, f"{{{SOAP_NS}}}Header")
-        header.append(username_security(data["username"], data["password"]))
-        ET.SubElement(envelope, f"{{{SOAP_NS}}}Body").append(command)
+    async def send_traced_soap(client, path, operation, payload, headers, exchanges):
         url = f"{tapo_base_url}{path}"
-        payload = ET.tostring(envelope, encoding="utf-8", xml_declaration=True)
-        content_type = f'application/soap+xml; charset=utf-8; action="{namespace}/{operation}"'
         if exchanges is not None:
             exchange = {
                 "operation": operation, "url": onvif_trace_text(url),
-                "request_content_type": content_type, "request": onvif_trace_text(payload),
+                "request_content_type": headers.get("content-type", ""), "request": onvif_trace_text(payload),
                 "status": None, "response_content_type": "", "response": "",
             }
             exchanges.append(exchange)
-        response = await request_upstream(client, cam_name, url, "POST", payload, {"content-type": content_type})
+        response = await request_upstream(client, cam_name, url, "POST", payload, headers)
         if exchanges is not None:
             exchange.update(status=response.status_code,
                             response_content_type=response.headers.get("content-type", ""),
                             response=onvif_trace_text(response.content))
         return response
+
+    async def send_calibration_soap(client, data, path, namespace, operation, command, *, exchanges=None):
+        envelope = ET.Element(f"{{{SOAP_NS}}}Envelope")
+        header = ET.SubElement(envelope, f"{{{SOAP_NS}}}Header")
+        header.append(username_security(data["username"], data["password"]))
+        ET.SubElement(envelope, f"{{{SOAP_NS}}}Body").append(command)
+        payload = ET.tostring(envelope, encoding="utf-8", xml_declaration=True)
+        content_type = f'application/soap+xml; charset=utf-8; action="{namespace}/{operation}"'
+        return await send_traced_soap(client, path, operation, payload, {"content-type": content_type}, exchanges)
+
+    async def calibration_estimated_absolute(client, data, pan, tilt, *, space="", exchanges=None):
+        if space not in ("", PAN_TILT_POSITION_SPACE, ESTIMATED_POSITION_SPACE):
+            raise LimitError("AbsoluteMove requiere coordenadas relativas al preset de referencia.")
+
+        def security_factory():
+            return ET.tostring(username_security(data["username"], data["password"]), encoding="unicode")
+
+        try:
+            completed = await execute_emulated_fov_move(
+                client, calibration_ptz_path(), {}, "", escape(data.get("profile", "profile_1")), pan, tilt,
+                security_factory=security_factory, absolute=True, exchanges=exchanges,
+            )
+        except (httpx.HTTPError, RuntimeError) as exc:
+            raise HTTPException(502, "La cámara no confirmó el movimiento absoluto estimado.") from exc
+        if completed is None:
+            raise LimitError("La cámara está ocupada.")
+        return completed
 
     async def camera_ptz_request(client: httpx.AsyncClient, data: dict, operation: str,
                                  position: tuple[float, float] | None = None) -> ET.Element:
@@ -1199,8 +1343,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         response.headers["Cache-Control"] = "no-store"
         exchanges = []
         limits = None
+        move_sent = False
         try:
             async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client, AsyncExitStack() as locks:
+                if operation == "AbsoluteMove" and estimate is not None:
+                    await calibration_estimated_absolute(client, data, pan, tilt, space=space, exchanges=exchanges)
+                    return {"exchanges": exchanges, "error": None}
                 if is_move:
                     if move_lock.locked():
                         raise HTTPException(409, "La cámara está ocupada.")
@@ -1233,27 +1381,41 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                         ET.SubElement(vector, f"{{{SCHEMA_NS}}}PanTilt", coordinates)
                     if is_preset_move:
                         ET.SubElement(command, f"{{{PTZ_NS}}}PresetToken").text = preset_token
-                        if limits is not None:
+                        if limits is not None or estimate is not None:
                             movement_interrupted.clear()
+                        if limits is not None or (estimate is not None and preset_token not in preset_names.get(data["profile"], {})):
                             lookup = ET.Element(f"{{{PTZ_NS}}}GetPresets")
                             ET.SubElement(lookup, f"{{{PTZ_NS}}}ProfileToken").text = data["profile"]
                             presets = await diagnostic_soap_request(
                                 client, data, paths, PTZ_NS, "GetPresets", lookup, exchanges=exchanges,
                             )
-                            validate_preset_position(presets, preset_token, limits)
+                            if estimate is not None:
+                                remember_presets(data["profile"], presets)
+                            if limits is not None:
+                                validate_preset_position(presets, preset_token, limits)
                             if movement_interrupted.is_set():
                                 raise LimitError("Se solicitó Stop mientras se comprobaba el preset.")
+                    move_sent = is_move
                     result = await diagnostic_soap_request(
                         client, data, paths, namespace, operation, command, exchanges=exchanges,
                     )
                     if is_move:
                         mark_native_move(escape(data["profile"]))
+                        if estimate is not None:
+                            if is_preset_move and not movement_interrupted.is_set():
+                                track_preset_recall(data["profile"], preset_token)
+                            else:
+                                estimate.invalidate()
                     if operation == "GetPresets":
+                        if estimate is not None:
+                            remember_presets(data["profile"], result)
                         return {"exchanges": exchanges, "error": None, "presets": [
                             {"token": preset.get("token"), "name": preset.findtext(f"{{{SCHEMA_NS}}}Name", "").strip()}
                             for preset in result.findall(f"{{{PTZ_NS}}}Preset") if preset.get("token")
                         ]}
         except HTTPException as exc:
+            if estimate is not None and move_sent:
+                estimate.invalidate()
             return {"exchanges": exchanges, "error": exc.detail}
         except LimitError as exc:
             return {"exchanges": exchanges, "error": str(exc)}
@@ -1390,7 +1552,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             for name in running_cameras.keys() & edited_cameras.keys():
                 active = running_cameras[name]
                 updated = edited_cameras[name].copy()
-                for key in ("ip", "proxy_port", "onvif_port"):
+                for key in ("ip", "proxy_port", "onvif_port", "position_reference_preset"):
                     default = 2020 if key == "onvif_port" else None
                     if active.get(key, default) != updated.get(key, default):
                         restart_required = True
@@ -1556,15 +1718,18 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
             root = await camera_ptz_request(client, data, "GetStatus")
         try:
-            pan, tilt = parse_position(root)
+            position = (estimate.at(asyncio.get_running_loop().time())
+                        if estimate is not None else parse_position(root))
         except LimitError as exc:
             logger.warning("[%s] GetStatus no contiene una posición PanTilt válida", cam_name)
             raise HTTPException(502, "La cámara no devolvió una posición PanTilt válida.") from exc
         state = parse_camera_move_status(root)
+        pan, tilt = position if position is not None else (None, None)
         return {
             "pan": pan, "tilt": tilt,
+            **({"position_estimated": True, "reference_preset": reference_preset} if estimate is not None else {}),
             "move_status": state,
-            "effective_move_status": effective_move_status(state, (pan, tilt), escape(data.get("profile", "profile_1"))),
+            "effective_move_status": effective_move_status(state, position, escape(data.get("profile", "profile_1"))),
         }
 
     @app.post("/calibration/measure-fov")
@@ -1729,6 +1894,18 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             pan, tilt = calibration_coordinates(data)
         elif limit_preset not in ("min", "max", "bottom_left", "top_right"):
             raise HTTPException(400, "Selecciona un preset de límites válido.")
+        if estimate is not None:
+            if limit_preset is not None:
+                raise HTTPException(409, "Los presets de límites usan coordenadas absolutas de la cámara.")
+            try:
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                    await calibration_estimated_absolute(client, data, pan, tilt)
+            except LimitError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            return {
+                "message": "Movimiento absoluto estimado completado.",
+                "pan": pan, "tilt": tilt, "limited_axes": [],
+            }
         if move_lock.locked():
             raise HTTPException(409, "La cámara está ocupada.")
         async with move_lock:
@@ -1779,6 +1956,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         }
 
         upstream_url = f"{tapo_base_url}/{path}"
+        estimated_absolute = operation == "AbsoluteMove" and estimate is not None
         async with httpx.AsyncClient(timeout=10.0) as client, AsyncExitStack() as locks:
             try:
                 guarded_operations = ("RelativeMove", "ContinuousMove", "AbsoluteMove", "GotoPreset", "GotoHomePosition", "GeoMove")
@@ -1797,10 +1975,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     except (asyncio.TimeoutError, httpx.HTTPError, RuntimeError) as exc:
                         raise LimitError("La cámara no confirmó el movimiento manual o su detención.") from exc
                 # Keep preset edits from racing with the destination check and recall.
-                if "ptz_limits" in cfg and operation in ("GotoPreset", "SetPreset", "RemovePreset"):
+                if ("ptz_limits" in cfg or estimate is not None) and operation in ("GotoPreset", "SetPreset", "RemovePreset"):
                     if move_lock.locked():
                         raise LimitError("La cámara está ocupada.")
                     await locks.enter_async_context(move_lock)
+                    if estimate is not None and operation == "GotoPreset":
+                        movement_interrupted.clear()
                 if limits is not None and operation == "GotoPreset":
                     movement_interrupted.clear()
                     await check_preset_limits(client, upstream_url, body, forward_headers, limits)
@@ -1810,7 +1990,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     root = ET.fromstring(body)
                     if root.find(".//{http://www.w3.org/2000/09/xmldsig#}Signature") is not None:
                         raise LimitError("No se puede modificar un movimiento firmado.")
-                if limits is not None and operation == "AbsoluteMove":
+                if limits is not None and operation == "AbsoluteMove" and not estimated_absolute:
                     root = ET.fromstring(body)
                     target = root.find(f".//{{{PTZ_NS}}}Position/{{{SCHEMA_NS}}}PanTilt")
                     if target is not None:
@@ -1835,21 +2015,44 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     else "PTZ move rejected by configured limits."
                 )
                 return soap_fault_response(cam_name, reason)
-            if operation == "RelativeMove":
+            if operation == "RelativeMove" or estimated_absolute:
                 try:
-                    sec_header, token, dx, dy = extract_soap_parts(body)
+                    soap_namespace = SOAP_NS
+                    if estimated_absolute:
+                        root = ET.fromstring(body)
+                        soap_namespace = root.tag.removeprefix("{").removesuffix("}Envelope")
+                        if soap_namespace not in (SOAP_NS, SOAP11_NS):
+                            raise LimitError("AbsoluteMove requiere un sobre SOAP válido.")
+                        command = root.find(f"./{{{soap_namespace}}}Body/{{{PTZ_NS}}}AbsoluteMove")
+                        if command is None:
+                            raise LimitError("No se encontró la orden AbsoluteMove.")
+                        token = command.findtext(f"{{{PTZ_NS}}}ProfileToken")
+                        destination = command.find(f"{{{PTZ_NS}}}Position")
+                        target = destination.find(f"{{{SCHEMA_NS}}}PanTilt") if destination is not None else None
+                        if not token or target is None or destination.find(f"{{{SCHEMA_NS}}}Zoom") is not None:
+                            raise LimitError("AbsoluteMove estimado requiere un perfil y un destino PanTilt.")
+                        if target.get("space") not in (None, "", PAN_TILT_POSITION_SPACE, ESTIMATED_POSITION_SPACE):
+                            raise LimitError("AbsoluteMove requiere coordenadas relativas al preset de referencia.")
+                        dx, dy = (float(target.attrib[axis]) for axis in ("x", "y"))
+                        if not all(-1 <= value <= 1 for value in (dx, dy)):
+                            raise LimitError("Pan y tilt deben ser números entre -1 y 1.")
+                        security = root.find(f"./{{{soap_namespace}}}Header/{{{WSSE}}}Security")
+                        sec_header = ET.tostring(security, encoding="unicode") if security is not None else ""
+                    else:
+                        sec_header, token, dx, dy = extract_soap_parts(body)
                     security_factory = None
-                    if onvif_password is not None:
+                    if onvif_password is not None or estimated_absolute:
                         root = ET.fromstring(body)
                         if root.find(".//{http://www.w3.org/2000/09/xmldsig#}Signature") is not None:
                             raise LimitError("No se puede modificar un movimiento firmado.")
-                        security = root.find(f"./{{{SOAP_NS}}}Header/{{{WSSE}}}Security")
+                    if onvif_password is not None:
+                        security = root.find(f"./{{{soap_namespace}}}Header/{{{WSSE}}}Security")
                         username = (
                             security.findtext(f"./{{{WSSE}}}UsernameToken/{{{WSSE}}}Username")
                             if security is not None else None
                         )
                         if not username:
-                            raise LimitError("RelativeMove requiere un UsernameToken ONVIF.")
+                            raise LimitError("El movimiento requiere un UsernameToken ONVIF.")
                         sec_header = ET.tostring(security, encoding="unicode")
 
                         def security_factory():
@@ -1858,27 +2061,36 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     limited_axes = await execute_emulated_fov_move(
                         client, f"/{path}", forward_headers, sec_header, escape(token), dx, dy,
                         security_factory=security_factory, authenticate_forwarded=security_factory is not None,
+                        absolute=estimated_absolute, soap_namespace=soap_namespace,
                     )
                     if limited_axes is None:
                         raise LimitError("La cámara está ocupada.")
                     if limited_axes:
                         logger.info("[%s] FOV limitado en: %s", cam_name, ", ".join(sorted(limited_axes)))
                 except LimitError as exc:
-                    logger.warning("[%s] RelativeMove rechazado: %s", cam_name, str(exc))
+                    logger.warning("[%s] %s rechazado: %s", cam_name, operation, str(exc))
                     return soap_fault_response(cam_name, f"PTZ move rejected: {exc}")
+                except (ET.ParseError, KeyError, TypeError, ValueError):
+                    return soap_fault_response(cam_name, "La petición de movimiento no es válida.")
                 except (httpx.HTTPError, RuntimeError) as exc:
                     logger.warning(
-                        "[%s] RelativeMove failed upstream (%s): %s",
-                        cam_name,
+                        "[%s] %s failed upstream (%s): %s",
+                        cam_name, operation,
                         type(exc).__name__,
                         str(exc),
                     )
                     return soap_fault_response(
                         cam_name, "The ONVIF camera could not complete the PTZ move."
                     )
-                log_proxy_response(cam_name, 200, RELATIVE_MOVE_RESPONSE)
-                return Response(content=RELATIVE_MOVE_RESPONSE, media_type="application/soap+xml")
+                response_xml = RELATIVE_MOVE_RESPONSE
+                if estimated_absolute:
+                    response_xml = (f'<s:Envelope xmlns:s="{soap_namespace}" xmlns:t="{PTZ_NS}"><s:Body>'
+                                    '<t:AbsoluteMoveResponse/></s:Body></s:Envelope>')
+                media_type = "text/xml" if soap_namespace == SOAP11_NS else "application/soap+xml"
+                log_proxy_response(cam_name, 200, response_xml)
+                return Response(content=response_xml, media_type=media_type)
 
+            sent_at = asyncio.get_running_loop().time()
             try:
                 resp = await request_upstream(
                     client,
@@ -1889,6 +2101,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     forward_headers,
                 )
             except httpx.HTTPError as exc:
+                if estimate is not None and operation in (*guarded_operations, "Stop"):
+                    estimate.invalidate()
                 logger.warning(
                     "[%s] ONVIF upstream failed (%s): %s",
                     cam_name,
@@ -1916,6 +2130,30 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             resp_text = resp.text
             status_operation = operation in (*guarded_operations, "GetStatus", "Stop")
             confirmed = resp.is_success and status_operation and get_soap_operation(resp.content) == f"{operation}Response"
+            if estimate is not None and resp.is_success:
+                if operation == "GetProfiles" and get_soap_operation(resp.content) == "GetProfilesResponse":
+                    for profile in ET.fromstring(resp.content).findall(f".//{{{MEDIA_NS}}}Profiles"):
+                        timeout = profile.findtext(
+                            f"{{{SCHEMA_NS}}}PTZConfiguration/{{{SCHEMA_NS}}}DefaultPTZTimeout",
+                        )
+                        if timeout:
+                            try:
+                                profile_timeouts[profile.get("token")] = ptz_timeout(timeout)
+                            except ValueError:
+                                pass
+                elif operation in ("GetPresets", "SetPreset", "RemovePreset") and get_soap_operation(resp.content) == f"{operation}Response":
+                    query = ET.fromstring(body).find(f".//{{{PTZ_NS}}}{operation}")
+                    if query is not None:
+                        profile = query.findtext(f"{{{PTZ_NS}}}ProfileToken")
+                        if operation == "GetPresets":
+                            result = ET.fromstring(resp.content).find(f".//{{{PTZ_NS}}}GetPresetsResponse")
+                            remember_presets(profile, result)
+                        else:
+                            previous = preset_names.pop(profile, {})
+                            preset = query.findtext(f"{{{PTZ_NS}}}PresetToken")
+                            name = query.findtext(f"{{{PTZ_NS}}}PresetName")
+                            if previous.get(preset) == reference_preset or name == reference_preset:
+                                estimate.invalidate()
             if confirmed:
                 try:
                     command = ET.fromstring(body).find(f".//{{{PTZ_NS}}}{operation}")
@@ -1923,6 +2161,41 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     command = None
                 token = command.findtext(f"{{{PTZ_NS}}}ProfileToken") if command is not None else None
                 profile_token = escape(token) if token else ""
+                if estimate is not None and command is not None:
+                    if operation == "GotoPreset":
+                        preset = command.findtext(f"{{{PTZ_NS}}}PresetToken")
+                        if token and preset not in preset_names.get(token, {}) and onvif_password is not None:
+                            username = ET.fromstring(body).findtext(f".//{{{WSSE}}}UsernameToken/{{{WSSE}}}Username")
+                            if username:
+                                lookup = ET.Element(f"{{{PTZ_NS}}}GetPresets")
+                                ET.SubElement(lookup, f"{{{PTZ_NS}}}ProfileToken").text = token
+                                auth = {"username": username, "password": onvif_password}
+                                try:
+                                    result = await diagnostic_soap_request(client, auth, (f"/{path}",), PTZ_NS,
+                                                                           "GetPresets", lookup)
+                                    remember_presets(token, result)
+                                except HTTPException:
+                                    logger.warning("[%s] No se pudo identificar el preset de referencia.", cam_name)
+                        if movement_interrupted.is_set():
+                            estimate.invalidate()
+                        else:
+                            track_preset_recall(token, preset)
+                    elif operation == "ContinuousMove":
+                        velocity = command.find(f"{{{PTZ_NS}}}Velocity/{{{SCHEMA_NS}}}PanTilt")
+                        if velocity is not None:
+                            timeout = command.findtext(f"{{{PTZ_NS}}}Timeout")
+                            try:
+                                duration = ptz_timeout(timeout) if timeout is not None else profile_timeouts.get(token)
+                                vx, vy = (float(velocity.get(axis)) for axis in ("x", "y"))
+                                if (velocity.get("space") not in (None, "", PAN_TILT_VELOCITY_SPACE)
+                                        or not all(math.isfinite(value) for value in (vx, vy))):
+                                    raise ValueError("Velocidad PanTilt no estimable.")
+                            except (TypeError, ValueError):
+                                estimate.invalidate()
+                            else:
+                                estimate.start(vx, vy, sent_at, duration, cfg)
+                    elif operation in ("AbsoluteMove", "GotoHomePosition", "GeoMove"):
+                        estimate.invalidate()
                 if operation in guarded_operations:
                     mark_native_move(profile_token)
                 elif operation == "Stop" and command is not None:
@@ -1930,6 +2203,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     zoom = command.find(f"{{{PTZ_NS}}}Zoom")
                     if pan_tilt in ("true", "1") or (pan_tilt is None and zoom is None):
                         position_samples.pop(profile_token, None)
+                        if estimate is not None:
+                            estimate.stop(sent_at)
 
             if resp.is_success and operation == "GetServiceCapabilities":
                 updated_response = advertise_move_status(resp_text)
@@ -1943,10 +2218,16 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     resp_text = updated_response
             elif confirmed and operation == "GetStatus":
                 root = ET.fromstring(resp.content)
-                try:
-                    position = parse_position(root)
-                except LimitError:
-                    position = None
+                if estimate is not None:
+                    position = estimate.at(asyncio.get_running_loop().time())
+                    if position is None:
+                        return soap_fault_response(cam_name, f"Referencie la posición PTZ con el preset {reference_preset}.")
+                    update_estimated_position(root, position)
+                else:
+                    try:
+                        position = parse_position(root)
+                    except LimitError:
+                        position = None
                 state = effective_move_status(parse_camera_move_status(root), position, profile_token)
                 updated_response = update_move_status(root, state)
                 if updated_response is None:

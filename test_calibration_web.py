@@ -509,6 +509,148 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fixed.findtext(f".//{{{SCHEMA}}}RelativePanTiltTranslationSpace/{{{SCHEMA}}}URI"),
                          proxy.FOV_TRANSLATION_SPACE)
 
+    async def test_estimated_position_integrates_move_and_reanchors_by_preset_name(self):
+        fail_stop = False
+
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            payload = {
+                "GetPresets": ('<t:Preset token="ref-7"><tt:Name>Referencia</tt:Name></t:Preset>'
+                               '<t:Preset token="other-8"><tt:Name>Otro</tt:Name></t:Preset>'),
+                "GetStatus": '<t:PTZStatus><tt:Position><tt:PanTilt x="0.8" y="0.8"/></tt:Position></t:PTZStatus>',
+            }.get(operation, "")
+            body = "<s:Fault/>" if fail_stop and operation == "Stop" else f"<t:{operation}Response>{payload}</t:{operation}Response>"
+            return httpx.Response(200, request=httpx.Request(method, url), content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">'
+                f'<s:Body>{body}</s:Body></s:Envelope>'
+            ))
+
+        app = proxy.create_camera_app("test", {
+            "ip": "fake-camera", "proxy_port": 8211, "position_reference_preset": "Referencia",
+            "pan_seconds": 1.6, "tilt_seconds": 1.6, "speed": 0.8, "sequential_axes": True,
+        })
+        account = {"username": "u", "password": "p", "profile": "p1"}
+
+        def soap(operation, args=""):
+            return (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}"><s:Body>'
+                    f'<t:{operation}><t:ProfileToken>p1</t:ProfileToken>{args}</t:{operation}>'
+                    '</s:Body></s:Envelope>')
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream):
+                initial = await client.post("/calibration/status", json=account)
+                self.assertIsNone(initial.json()["pan"])
+                self.assertEqual(initial.json()["reference_preset"], "Referencia")
+                recall = await client.post("/calibration/onvif", json={
+                    **account, "operation": "GotoPreset", "preset_token": "ref-7",
+                })
+                self.assertIsNone(recall.json()["error"])
+                with patch.object(proxy.asyncio, "sleep", return_value=None):
+                    moved = await client.post("/calibration/move", json={
+                        **account, "x": 0.4, "y": -0.25, "snapshots": False,
+                    })
+                self.assertEqual(moved.status_code, 200, moved.text)
+                status = await client.post("/onvif/service", content=soap("GetStatus"))
+                coords = ET.fromstring(status.content).find(f".//{{{SCHEMA}}}Position/{{{SCHEMA}}}PanTilt")
+                self.assertEqual(coords.get("space"), proxy.ESTIMATED_POSITION_SPACE)
+                self.assertAlmostEqual(float(coords.get("x")), 0.4)
+                self.assertAlmostEqual(float(coords.get("y")), -0.25)
+                native = await client.post("/onvif/service", content=soap(
+                    "ContinuousMove", '<t:Velocity><tt:PanTilt x="0.8" y="0"/></t:Velocity><t:Timeout>PT0.01S</t:Timeout>',
+                ))
+                self.assertEqual(native.status_code, 200)
+                await asyncio.sleep(0.03)
+                await client.post("/onvif/service", content=soap("Stop"))
+                status = (await client.post("/calibration/status", json=account)).json()
+                self.assertAlmostEqual(status["pan"], 0.40625)
+                self.assertAlmostEqual(status["tilt"], -0.25)
+                other = await client.post("/onvif/service", content=soap("GotoPreset", "<t:PresetToken>other-8</t:PresetToken>"))
+                self.assertEqual(other.status_code, 200)
+                unknown = await client.post("/calibration/status", json=account)
+                self.assertIsNone(unknown.json()["pan"])
+                anchored = await client.post("/onvif/service", content=soap("GotoPreset", "<t:PresetToken>ref-7</t:PresetToken>"))
+                self.assertEqual(anchored.status_code, 200)
+                status = (await client.post("/calibration/status", json=account)).json()
+                self.assertEqual((status["pan"], status["tilt"]), (0.0, 0.0))
+                fail_stop = True
+                with patch.object(proxy.asyncio, "sleep", return_value=None):
+                    failed = await client.post("/calibration/move", json={
+                        **account, "x": 0.2, "y": 0, "snapshots": False,
+                    })
+                self.assertEqual(failed.status_code, 502)
+                self.assertIsNone((await client.post("/calibration/status", json=account)).json()["pan"])
+
+    async def test_absolute_estimate_recalls_reference_before_first_move(self):
+        calls = []
+        can_recall = False
+        move_states = iter(())
+
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            calls.append((operation, ET.fromstring(content)))
+            if operation == "GetStatus":
+                state = next(move_states, "IDLE")
+                payload = f"<t:PTZStatus><tt:MoveStatus><tt:PanTilt>{state}</tt:PanTilt></tt:MoveStatus></t:PTZStatus>"
+            elif operation == "GetPresets":
+                payload = '<t:Preset token="ref&amp;1"><tt:Name>Referencia</tt:Name></t:Preset>'
+            else:
+                payload = ""
+            body = (f"<t:{operation}Response>{payload}</t:{operation}Response>"
+                    if operation != "GotoPreset" or can_recall else "<s:Fault/>")
+            return httpx.Response(200, request=httpx.Request(method, url), content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}">'
+                f'<s:Body>{body}</s:Body></s:Envelope>'
+            ))
+
+        app = proxy.create_camera_app("test", {
+            "ip": "fake-camera", "proxy_port": 8211, "position_reference_preset": "Referencia",
+            "pan_seconds": 1.6, "tilt_seconds": 1.6, "speed": 0.8, "sequential_axes": True,
+        }, onvif_password="p")
+        account = {"username": "u", "password": "p", "profile": "p1"}
+
+        def absolute_request():
+            root = ET.fromstring(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}"><s:Header/><s:Body>'
+                '<t:AbsoluteMove><t:ProfileToken>p1</t:ProfileToken><t:Position>'
+                f'<tt:PanTilt x="0.5" y="-0.25" space="{proxy.ESTIMATED_POSITION_SPACE}"/></t:Position>'
+                '</t:AbsoluteMove></s:Body></s:Envelope>',
+            )
+            root.find(f"{{{SOAP}}}Header").append(proxy.username_security("u", "p"))
+            return ET.tostring(root)
+
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy:8211") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream), \
+                 patch.object(proxy.asyncio, "sleep", return_value=None):
+                rejected = await client.post("/onvif/service", content=absolute_request())
+                self.assertEqual(rejected.status_code, 502)
+                self.assertEqual([operation for operation, _ in calls], ["GetStatus", "GetPresets", "GotoPreset"])
+
+                calls.clear()
+                can_recall = True
+                move_states = iter(("IDLE", "MOVING", "IDLE"))
+                accepted = await client.post("/onvif/service", content=absolute_request())
+                self.assertEqual(accepted.status_code, 200, accepted.text)
+                self.assertEqual(proxy.get_soap_operation(accepted.content), "AbsoluteMoveResponse")
+                self.assertEqual([operation for operation, _ in calls], [
+                    "GetStatus", "GetPresets", "GotoPreset", "GetStatus", "GetStatus",
+                    "ContinuousMove", "Stop", "ContinuousMove", "Stop",
+                ])
+                self.assertEqual(calls[2][1].findtext(f".//{{{PTZ}}}PresetToken"), "ref&1")
+                nonces = [body.findtext(f".//{{{WSSE}}}Nonce") for _, body in calls]
+                self.assertNotIn(None, nonces)
+                self.assertEqual(len(set(nonces)), len(nonces))
+                status = (await client.post("/calibration/status", json=account)).json()
+                self.assertAlmostEqual(status["pan"], 0.5)
+                self.assertAlmostEqual(status["tilt"], -0.25)
+
+                debug = await client.post("/calibration/onvif", json={
+                    **account, "operation": "AbsoluteMove", "pan": 0.25, "tilt": -0.25,
+                })
+                self.assertIsNone(debug.json()["error"])
+                self.assertEqual([entry["operation"] for entry in debug.json()["exchanges"]], ["ContinuousMove", "Stop"])
+                status = (await client.post("/calibration/status", json=account)).json()
+                self.assertAlmostEqual(status["pan"], 0.25)
+
     async def test_onvif_debug_preserves_fault_and_redacts_security(self):
         fault = (f'<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault><s:Code><s:Value>s:Sender</s:Value>'
                  '<s:Subcode><s:Value>ter:NotAuthorized</s:Value></s:Subcode></s:Code>'

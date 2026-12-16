@@ -1,40 +1,33 @@
 ![ONVIF Proxy Logo](./logo.png)
 
-# ONVIF Proxy - PTZ Enabler for TAPO Cameras
+# ONVIF Proxy for Cameras with Limited PTZ Support
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.8+](https://img.shields.io/badge/Python-3.8%2B-blue)](https://www.python.org)
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-blue)](https://www.python.org)
 [![Docker Support](https://img.shields.io/badge/Docker-Supported-2496ED?logo=docker)](https://www.docker.com)
 [![Frigate Integration](https://img.shields.io/badge/Frigate-Compatible-FF6B35)](https://frigate.video)
-[![ONVIF Standard](https://img.shields.io/badge/ONVIF-Compliant-00A0DF)](https://www.onvif.org)
+[![ONVIF PTZ](https://img.shields.io/badge/ONVIF-PTZ-00A0DF)](https://www.onvif.org)
 
 ## 🎯 Overview
 
-**ONVIF Proxy** is a solution that empowers TAPO C210 and C211 cameras with complete **PTZ (Pan-Tilt-Zoom)** support for seamless integration with [Frigate's](https://frigate.video) autotracking feature.
+ONVIF Proxy connects [Frigate](https://frigate.video) to pan/tilt cameras with limited
+ONVIF implementations, including Tapo C210 and C211 and ONVIF-capable IMOU models.
+Available operations depend on the camera model and firmware. The proxy uses
+`ContinuousMove` and `Stop` to emulate relative pan/tilt in fractions of the
+field of view (FOV). This supports click-to-center and supplies the FOV movement
+Frigate uses for autotracking.
+[IMOU Ranger 2 specifications](https://www.imou.com/my/product/specs/ranger2)
 
-### 🔴 The Problem
-
-TAPO C210/C211 cameras expose limited ONVIF PTZ capabilities through their native implementation:
-- **Incomplete ONVIF Support**: The cameras don't fully implement ONVIF PTZ standards
-- **No Diagonal Movement**: Pan and tilt often execute sequentially, not simultaneously
-- **FOV Inconsistency**: Limited field-of-view (FOV) calculations for proper autotracking
-- **Frigate Incompatibility**: Frigate's autotracking expects full ONVIF PTZ compliance, which TAPO cameras can't provide natively
-
-### ✅ The Solution
-
-ONVIF Proxy acts as an **intelligent middleware** that:
-1. **Emulates complete ONVIF PTZ support** with proper diagonal movement capability
-2. **Calibrates FOV calculations** based on actual camera motion characteristics
-3. **Translates Frigate's PTZ commands** into TAPO-compatible ONVIF requests
-4. **Provides web-based calibration tools** for precise motor speed and rotation measurements
-5. **Enables true autotracking** by making TAPO cameras appear as standard ONVIF PTZ devices
+Cameras that handle a single axis at a time can run pan and tilt sequentially.
+The proxy also normalizes the order of PTZ fields in ONVIF profile and
+configuration responses so Frigate can read the advertised capabilities.
 
 ## 🏗️ Architecture
 
 ```mermaid
 flowchart LR
     Frigate["Frigate<br/>Autotracking + video"] -->|"ONVIF SOAP / PTZ"| Proxy["ONVIF FOV Proxy<br/>FastAPI + Uvicorn<br/>one endpoint per camera"]
-    Camera["TAPO camera<br/>ONVIF / PTZ"] -->|"RTSP video"| Frigate
+    Camera["PTZ camera<br/>ONVIF"] -->|"RTSP video"| Frigate
     Proxy -->|"forwarded and emulated ONVIF"| Camera
     Config[("cameras.yaml")] -->|"camera addresses and settings"| Proxy
     Proxy --- Math["fov_math.py<br/>FOV and movement"]
@@ -50,19 +43,16 @@ requests to the camera. The browser-based calibration UI is served by the proxy.
 
 ## 🚀 Features
 
-- ✨ **Full ONVIF PTZ Emulation** - Complete PTZ protocol support for Frigate autotracking
-- 📊 **Automatic FOV Calibration** - Web interface to calibrate pan/tilt speeds and field of view
-- 🔒 **Secure Authentication** - WS-Security SOAP authentication with credential protection
-- 🐳 **Docker Ready** - Pre-configured Docker & Docker Compose setup
-- 🔧 **Sequential Axis Support** - Handles cameras that can't move pan and tilt simultaneously
-- 📡 **Real-time PTZ Status** - Mirrors camera position from GetStatus commands
-- 🌐 **Multi-Camera Support** - Configure and manage multiple TAPO cameras
+- Relative FOV movement and sequential pan/tilt
+- WebRTC calibration view with ONVIF profile discovery, preset recall and a SOAP request and response viewer
+- Position estimates relative to a preset for cameras with unreliable absolute coordinates
+- Optional per-camera WS-Security token renewal and PTZ limits
+- Separate ONVIF endpoints for multiple cameras
 
 ## 📋 Requirements
 
-- **Docker** & **Docker Compose** (recommended)
-  - OR Python 3.8+ with required packages
-- **TAPO C210/C211** camera with ONVIF support
+- Docker and Docker Compose, or Python 3.12 with the dependencies in `requirements.txt`
+- An ONVIF camera with pan/tilt and working `ContinuousMove` and `Stop`
 - **Network connectivity** between proxy host and camera
 - **Frigate** (for autotracking feature)
 
@@ -96,7 +86,7 @@ git clone https://github.com/juacas/onvifproxy.git
 cd onvifproxy
 ```
 
-2. Edit `cameras.yaml` with your camera details:
+2. Edit `cameras.yaml` with the camera's ONVIF host, port and PTZ service path.
 ```yaml
 cameras:
   c210:
@@ -114,7 +104,8 @@ cameras:
     go2rtc_webrtc_port: 8555
 ```
 
-3. Start the proxy:
+3. Create a local `secrets.yaml` before starting Docker Compose. Use
+   `cameras: {}` if all cameras use Frigate's forwarded authentication.
 ```bash
 docker compose up -d
 ```
@@ -144,55 +135,31 @@ If Python reports `ModuleNotFoundError` for a declared package such as `httpx`,
 install requirements using the same interpreter that runs the proxy:
 `python -m pip install -r requirements.txt`.
 
-## ⚙️ Configuration
-
-### Optical Calibration (Advanced)
-
-For more precise results using a fixed reference point:
-
-1. Move the camera to 8+ different positions
-2. Mark the same fixed distant point in each frame
-3. The system calculates exact FOV and rotation angles
-4. Results are displayed but don't auto-update the config
-
 ## 🎮 Using with Frigate
 
 ### Configure PTZ Camera in Frigate
 
-Edit your `frigate/config.yml`:
+Under the existing camera entry in `frigate/config.yml`, configure `onvif`
+with the proxy address and the camera's ONVIF account.
 
 ```yaml
 cameras:
   bedroom:
-    ffmpeg:
-      inputs:
-        - path: rtsp://camera-user:password@192.168.1.100/stream/profile/0
-          roles:
-            - detect
-            - record
-    
-    # PTZ Configuration pointing to the ONVIF Proxy
-    ptz:
-      autotrack:
-        enabled: true
-        track_threshold: 0.5
-      
-      # Point to the ONVIF Proxy instead of the camera directly
-      onvif:
-        host: onvif-proxy  # or your proxy IP/hostname
-        port: 8210         # Port configured in docker-compose
-        user: camera_user  # Your TAPO camera credentials
-        password: camera_password
+    onvif:
+      host: onvif-fov-proxy
+      port: 8210
+      user: camera_user
+      password: camera_password
+      # profile: profile_1  # Optional token or name from GetProfiles
 ```
 
 ### Enable Autotracking
 
-Once configured, Frigate will:
-1. Detect moving objects
-2. Calculate where in the image the object appears
-3. Send ONVIF PTZ commands to the proxy
-4. The proxy translates and sends calibrated commands to your TAPO camera
-5. The camera moves to keep the object centered
+Once manual PTZ and click-to-center work, follow Frigate's autotracking setup for
+the camera. Configure a required zone and a return preset under
+`onvif.autotracking`. On cameras with unreliable absolute position, the same
+preset can serve as the reference for the proxy's position estimate.
+[Frigate autotracking configuration](https://docs.frigate.video/configuration/autotracking/)
 
 ### Quick Verification - Test Before Deep Calibration
 
@@ -202,7 +169,7 @@ Once configured, Frigate will:
 
 1. Start the proxy: `docker compose up -d`
 2. Reconfigure Frigate with the ONVIF proxy endpoint
-3. In Frigate's web interface, you should see a **PTZ crosshair icon** next to the camera
+3. Check that Frigate lists `pt-r-fov` for the camera, then enable the crosshair in the single-camera live view
 4. **Click anywhere in the video stream** on a specific object
 5. Observe if the camera moves towards the clicked position
 
@@ -219,8 +186,8 @@ If the camera overshoots or undershoots:
    ```yaml
    cameras:
      c210:
-       pan_seconds: 1.7    # Increase if panning too fast, decrease if too slow
-       tilt_seconds: 1.7   # Increase if tilting too fast, decrease if too slow
+       pan_seconds: 1.7    # Decrease if pan overshoots, increase if it undershoots
+       tilt_seconds: 1.7   # Decrease if tilt overshoots, increase if it undershoots
    ```
 
 2. **Restart the proxy** - Apply changes immediately:
@@ -240,13 +207,17 @@ If the camera overshoots or undershoots:
 | --- | --- |
 | `ContinuousMove` | Frigate's directional buttons send a pan/tilt velocity and then `Stop`. Without `ptz_limits`, the proxy forwards the request to the camera. With limits, it reads `GetStatus` and uses the signed FOV scales to cap the velocity and the time available before reaching an edge. It sends a pulse of up to 250 ms, shortened by the requested timeout and the available travel, and sends `Stop` at the end. An incoming `Stop` can interrupt the pulse or cancel a move while its position is still being checked. |
 | `RelativeMove` | Frigate uses a relative FOV translation for click-to-center and autotracking. The proxy advertises `TranslationSpaceFov` and treats the PanTilt translation as fractions of the horizontal and vertical FOV. It emulates the move with timed `ContinuousMove` and `Stop` commands. With limits, it checks the current position and reduces each requested displacement before moving. This emulation handles pan and tilt. |
-| `AbsoluteMove` | The request supplies a target in ONVIF position units. With limits, the proxy clamps a PanTilt target to the configured interval on each axis. A target with an explicit position space must use the generic PanTilt space. Without limits, the proxy forwards the request. |
-
+| `AbsoluteMove` | With a reference preset configured, the proxy treats the PanTilt target as FOV coordinates and emulates the displacement from the current estimate. If the estimate has no origin, the proxy recalls the preset and waits for `IDLE` first. Cameras using native coordinates receive the request directly, with clamping when PTZ limits are configured. |
 | `GotoPreset` | With limits, the proxy requests `GetPresets` for the supplied profile using the incoming authentication. It forwards the recall if the camera supplies valid coordinates inside the configured range for that preset. The check covers the reported destination. |
 
-For cameras that reject reused ONVIF username tokens, create `secrets.yaml` next
-to `cameras.yaml` and use the exact camera name and the password of the ONVIF
-account Frigate uses:
+With limits active, the proxy rejects `GotoHomePosition` and `GeoMove`.
+It also rejects signed `RelativeMove` and `ContinuousMove` requests that
+require emulation, and signed `AbsoluteMove` requests that require rewriting.
+
+### Optional ONVIF credentials
+
+For a camera that rejects reused ONVIF username tokens, add its exact camera
+name and the password of the ONVIF account Frigate uses to `secrets.yaml`.
 
 ```yaml
 cameras:
@@ -254,31 +225,47 @@ cameras:
     onvif_password: "your-camera-password"
 ```
 
-In Docker Compose, add `./secrets.yaml:/app/config/secrets.yaml:ro` to the
-proxy service's volumes. Set `SECRETS_PATH` to use a different file.
-Restart the proxy after changing the file. The proxy checks Frigate's original
-token with the camera before generating fresh tokens for emulated moves and stops.
-Git and the Docker build context exclude `secrets.yaml`.
+The included Docker Compose service mounts the file read-only. For a manual
+installation, place it next to `cameras.yaml` or set `SECRETS_PATH`. The proxy
+reads the file at startup. Cameras omitted from the file use Frigate's incoming
+token. For listed cameras, the proxy validates that token with the camera before
+generating fresh tokens for emulated moves and stops. Git and the Docker build
+context exclude `secrets.yaml`.
 
-With limits active, the proxy rejects `GotoHomePosition` and `GeoMove`.
-It also rejects signed `RelativeMove` and `ContinuousMove` requests that
-require emulation, and signed `AbsoluteMove` requests that require rewriting.
-See [Frigate's PTZ implementation](https://github.com/blakeblackshear/frigate/blob/dev/frigate/ptz/onvif.py)
-for the commands sent by the client.
+### Estimated PTZ position
+
+Set `position_reference_preset: pos1` under a camera in `cameras.yaml` to
+track pan and tilt relative to the named preset. Restart the proxy to load the
+setting, then recall the preset through Frigate or through **ONVIF → GotoPreset**
+in the calibration page to establish `(0, 0)`. The proxy matches the configured
+name against `GetPresets` for the active ONVIF profile.
+The calibration panel and ONVIF `GetStatus` report the estimate in fractions of
+the full FOV. The proxy integrates the commanded speed and duration using
+`pan_seconds`, `tilt_seconds` and `speed`. Each confirmed recall to the
+reference resets both coordinates and corrects accumulated error.
+
+The estimate lives in memory. Movements sent directly to the camera are outside
+the proxy's history. A move whose displacement cannot be estimated, such as a
+recall to another preset, clears the position until the reference is recalled.
+The estimated coordinates use the preset as their origin. Capturing absolute
+PTZ limits still requires native position coordinates.
+
+An emulated `AbsoluteMove` accepts pan and tilt targets from −1 to 1 in FOV units.
+With no current estimate, the proxy sends `GetPresets`, recalls the reference
+with `GotoPreset` and waits for `GetStatus` to report `IDLE` before moving to the
+requested coordinates.
 
 ## ⚙️ Calibrating Pan/Tilt Speed
 
-Each camera needs precise calibration to provide accurate autotracking:
-
-1. **Open the web calibration interface**: `http://localhost:8210/calibration`
-   The live view uses the configured go2rtc stream over WebRTC. Click the video
-   to move that point toward the center.
-2. **Manual Calibration**:
-   - Send a single-axis movement for 0.5 seconds
-   - Measure what fraction of the video width/height the camera panned/tilted
-   - Use the formula: `seconds_per_fov = movement_seconds / fov_fraction`
-
-3. **Update `cameras.yaml`**:
+1. Open `http://localhost:8210/calibration` on the camera's proxy port.
+   Enter the ONVIF credentials, select **Detectar perfiles**, then select a
+   profile with PTZ support. The video uses the configured go2rtc stream.
+2. Move one axis at a time at the configured speed. Compare the change in
+   framing to the requested fraction of the full FOV. A click at the edge
+   requests half a FOV on that axis, and the midpoint between center and edge
+   requests a quarter FOV. The **Paso FOV** field sets the step for the arrows.
+3. Use `seconds_per_fov = movement_seconds / observed_fov_fraction` to adjust
+   `pan_seconds` or `tilt_seconds` in the YAML editor.
 ```yaml
 cameras:
   c210:
@@ -286,6 +273,10 @@ cameras:
     tilt_seconds: 1.7  # Adjust based on calibration
     speed: 0.8
 ```
+
+The **ONVIF** tab displays the SOAP request, HTTP status and camera response.
+Use `GetNodes` to inspect native PTZ spaces, `GetStatus` to inspect the camera's
+own position, and `GetPresets` and `GotoPreset` to list and recall camera presets.
 
 ### PTZ movement limits
 
@@ -386,7 +377,7 @@ rely on them for safety or privacy; use native camera limits or physical measure
 Only one process should write the configuration at a time; stop external edits
 while saving through the UI.
 
-### MoveStatus in Frigate and Tapo
+### MoveStatus in Frigate
 
 Frigate autotracking checks that `GetServiceCapabilities` advertises
 `MoveStatus` and polls `GetStatus` for valid `MOVING` and `IDLE` states.
@@ -491,7 +482,7 @@ graph TB
     Frigate["🎬 Frigate<br/>Video Analytics"]
     FrigateAPI["Frigate PTZ API"]
     Proxy["📡 ONVIF Proxy<br/>PTZ Emulator"]
-    Camera["📹 TAPO C210/C211<br/>Camera"]
+    Camera["📹 ONVIF PTZ Camera"]
     
     Frigate -->|Autotrack Event| FrigateAPI
     FrigateAPI -->|ONVIF Commands<br/>ContinuousMove, RelativeMove| Proxy
@@ -523,8 +514,8 @@ graph TB
 The calibration page includes an editor for the shared `cameras.yaml`. It
 validates edits as you type and refreshes from disk when there are no unsaved
 changes. **Guardar** writes the file and applies settings such as the active
-PTZ limits and FOV scales. Restart the proxy to apply camera additions,
-removals, IP addresses, or ONVIF and proxy ports.
+PTZ limits and FOV scales. Restart the proxy after changing camera addresses,
+ports or the position reference preset.
 
 ```yaml
 cameras:
@@ -532,7 +523,7 @@ cameras:
     # Network Configuration
     proxy_port: 8210              # Port for this camera's ONVIF endpoint
     ip: "192.168.1.100"          # Camera IP address
-    onvif_port: 2020             # TAPO ONVIF port (usually 2020)
+    onvif_port: 2020             # Use the ONVIF port for this camera
     
     # Calibration Parameters (critical for autotracking accuracy)
     pan_seconds: 1.7             # Seconds to pan full field of view
@@ -540,7 +531,8 @@ cameras:
     speed: 0.8                   # Motor speed multiplier (0.1-1.0)
     
     # Movement Behavior
-    sequential_axes: false       # true = pan then tilt; false = simultaneous
+    sequential_axes: false       # true = tilt then pan
+    # position_reference_preset: pos1  # Optional for unreliable native positions
     
     # Optional: Web Calibration Interface
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
@@ -585,6 +577,7 @@ calibration interface has no authentication and belongs on a trusted network.
 ### Autotracking Not Working
 
 - Verify camera responds to `probe` command
+- Check `GET /api/<camera>/ptz/info` in Frigate. The `pt-r-fov` feature enables aiming by clicking the video.
 - Check calibration values are close to actual motor speeds
 - Ensure Frigate can reach the proxy host and port
 - Review proxy logs: `docker compose logs onvif-fov-proxy`
@@ -611,17 +604,13 @@ calibration interface has no authentication and belongs on a trusted network.
 - **[Calibration Guide](./README.md)** - Comprehensive calibration procedures
 - **[Frigate Documentation](https://docs.frigate.video)** - Frigate autotracking setup
 - **[ONVIF Standard](https://www.onvif.org)** - Official ONVIF protocol specification
-- **[TAPO C210/C211 Specifications](https://www.tp-link.com)** - Camera hardware specs
 
 ## 🔒 Security Considerations
 
 ### ⚠️ Important Security Notes
 
-1. **Authentication**: The proxy uses the same security token negotiated from Frigate
-   - No need to configure TAPO camera credentials separately in the proxy
-   - Frigate handles the WS-Security authentication with the camera
-   - The proxy transparently forwards the authenticated requests
-   - Credentials are only stored in Frigate's configuration
+1. **Authentication** uses Frigate's WS-Security token by default. Cameras with
+   an entry in `secrets.yaml` use fresh tokens for emulated `RelativeMove` commands.
 
 2. **Web Interface**: The calibration UI is **unauthenticated**
    - Restrict access to trusted networks only
@@ -629,7 +618,7 @@ calibration interface has no authentication and belongs on a trusted network.
    - Never expose directly to the internet
 
 3. **Credentials Best Practices**:
-   - Store credentials securely in Frigate's configuration
+   - Store credentials in Frigate's configuration and the private `secrets.yaml` for cameras that require token renewal
    - Never hardcode credentials in environment or docker-compose files
    - Use unique usernames/passwords for each camera
    - Enable firewall rules to restrict access to proxy and camera ports
@@ -658,7 +647,6 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 - **Frigate Project** - For the excellent open-source NVR system
 - **ONVIF** - For the standardized IP camera protocol
-- **TAPO** - For accessible smart cameras
 - **Community Contributors** - For feedback and improvements
 
 ## 📞 Support
@@ -676,4 +664,4 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 **Made with ❤️ for the Frigate and Home Automation communities**
 
-[⬆ Back to Top](#onvif-proxy---ptz-enabler-for-tapo-cameras)
+[⬆ Back to Top](#onvif-proxy-for-cameras-with-limited-ptz-support)

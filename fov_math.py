@@ -1,3 +1,37 @@
+class EstimatedPosition:
+    def __init__(self):
+        self.position = None
+        self.motion = None
+
+    def reset(self):
+        self.position = (0.0, 0.0)
+        self.motion = None
+
+    def invalidate(self):
+        self.position = None
+        self.motion = None
+
+    def at(self, now):
+        if self.position is None or self.motion is None:
+            return self.position
+        rates, started, duration = self.motion
+        elapsed = max(0.0, now - started)
+        if duration is not None:
+            elapsed = min(elapsed, duration)
+        return tuple(position + rate * elapsed for position, rate in zip(self.position, rates, strict=True))
+
+    def start(self, vx, vy, now, duration, cfg):
+        self.stop(now)
+        speed = cfg.get("speed", 0.8)
+        rates = (vx / (speed * cfg.get("pan_seconds", 1.6)),
+                 vy / (speed * cfg.get("tilt_seconds", 0.9)))
+        self.motion = rates, now, duration
+
+    def stop(self, now):
+        self.position = self.at(now)
+        self.motion = None
+
+
 def calculate_fov_move(dx: float, dy: float, cfg: dict) -> tuple[float, float, float]:
     duration_x = abs(dx) * cfg.get("pan_seconds", 1.6)
     duration_y = abs(dy) * cfg.get("tilt_seconds", 0.9)

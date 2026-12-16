@@ -107,7 +107,7 @@
             <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
             <p><button type="submit">Mover a coordenadas</button></p>
           </form>
-          <p>El movimiento absoluto requiere soporte ONVIF AbsoluteMove en la cámara.</p>
+          <p>Con un preset de referencia configurado, el destino se expresa en FOV desde ese preset.</p>
         </div>
         <div id="fov-panel" role="tabpanel" aria-labelledby="fov-tab" hidden>
           <h3>Medición rápida de escalas FOV</h3>
@@ -402,7 +402,14 @@
       }
     }
     function renderPosition(position) {
-      $("position").textContent = `Pan: ${position.pan.toFixed(4)} · Tilt: ${position.tilt.toFixed(4)}`;
+      if (position.pan === null || position.tilt === null) {
+        $("position").textContent = `Posición sin referencia. Vuelve al preset ${position.reference_preset}.`;
+      } else {
+        const coordinates = `Pan: ${position.pan.toFixed(4)} · Tilt: ${position.tilt.toFixed(4)}`;
+        $("position").textContent = position.position_estimated
+          ? `${coordinates} FOV (estimado desde ${position.reference_preset})`
+          : coordinates;
+      }
       const state = position.move_status;
       const effective = position.effective_move_status;
       const format = status => `Pan/Tilt ${status.pan_tilt || "no indicado"} · Zoom ${status.zoom || "no indicado"}`;
@@ -432,8 +439,12 @@
       setBusy(true);
       try {
         status("Consultando posición ONVIF...");
-        await readPosition();
-        status("Posición recibida de la cámara.");
+        const position = await readPosition();
+        if (position.pan === null) {
+          status(`Vuelve al preset ${position.reference_preset} para establecer el origen.`);
+        } else {
+          status(position.position_estimated ? "Posición estimada." : "Posición recibida de la cámara.");
+        }
       } catch (error) { status(error.message, true); } finally { setBusy(false); }
     });
     let bottomLeft = null;
@@ -464,6 +475,7 @@
       try {
         limitsStatus(`Capturando ${which}...`);
         const position = await readPosition();
+        if (position.position_estimated) throw new Error("La captura de límites necesita coordenadas absolutas de la cámara.");
         if (which === "BottomLeft") bottomLeft = position;
         else topRight = position;
         renderCapturedLimits();
@@ -855,7 +867,7 @@
         }));
         const file = await response.json();
         showYaml(file, file.restart_required
-          ? "Archivo guardado. Reinicia el proxy para aplicar los cambios de cámaras, direcciones o puertos."
+          ? "Archivo guardado. Reinicia el proxy para aplicar los ajustes de arranque."
           : "Archivo guardado y configuración aplicada.");
         const [limits, scales] = await Promise.allSettled(
           ["/calibration/limits", "/calibration/fov-absolute"].map(async path => (await check(await fetch(path))).json())
