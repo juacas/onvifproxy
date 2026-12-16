@@ -1,6 +1,8 @@
 import asyncio
 import unittest
 import xml.etree.ElementTree as ET
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 import httpx
@@ -81,6 +83,54 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
                          {"x": "-0.231", "y": "-0.8"})
         self.assertEqual(delays, [0.45])
+
+    async def test_forwarded_fov_authenticates_original_token_and_renews_each_command(self):
+        body = ET.fromstring(RELATIVE_MOVE)
+        header = ET.Element(f"{{{SOAP}}}Header")
+        header.append(proxy.username_security("camera-user", "secret"))
+        body.insert(0, header)
+        nonce_path = f".//{{{proxy.WSSE}}}Nonce"
+        original_nonce = body.findtext(nonce_path)
+        calls = []
+        reject_original = False
+
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            nonce = ET.fromstring(content).findtext(nonce_path)
+            self.assertIsNotNone(nonce)
+            self.assertIn(f'action="{PTZ}/{operation}"', headers["content-type"])
+            accepted = not (reject_original and operation == "GetStatus") and nonce not in {
+                nonce for _, nonce in calls
+            }
+            calls.append((operation, nonce))
+            payload = f"<t:{operation}Response/>" if accepted else "<s:Fault/>"
+            return httpx.Response(200, content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}"><s:Body>{payload}</s:Body></s:Envelope>'
+            ), request=httpx.Request(method, url))
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "secrets.yaml"
+            path.write_text('cameras:\n  test:\n    onvif_password: "secret"\n', encoding="utf-8")
+            passwords = proxy.load_onvif_passwords(path)
+        app = proxy.create_camera_app("test", {
+            "ip": "fake-camera", "proxy_port": 8211, "sequential_axes": True,
+        }, onvif_password=passwords["test"])
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream), \
+                 patch.object(proxy.asyncio, "sleep", return_value=None):
+                response = await client.post("/onvif/service", content=ET.tostring(body))
+                completed = calls[:]
+                calls.clear()
+                reject_original = True
+                rejected = await client.post("/onvif/service", content=ET.tostring(body))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual([operation for operation, _ in completed], [
+            "GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop",
+        ])
+        self.assertEqual(completed[0][1], original_nonce)
+        self.assertEqual(len({nonce for _, nonce in completed}), len(completed))
+        self.assertEqual(rejected.status_code, 502)
+        self.assertEqual(calls, [("GetStatus", original_nonce)])
 
     async def test_failed_move_stops_and_does_not_report_success(self):
         response, requests, delays = await self.perform_move(True, "ContinuousMove")

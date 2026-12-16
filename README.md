@@ -241,7 +241,24 @@ If the camera overshoots or undershoots:
 | `ContinuousMove` | Frigate's directional buttons send a pan/tilt velocity and then `Stop`. Without `ptz_limits`, the proxy forwards the request to the camera. With limits, it reads `GetStatus` and uses the signed FOV scales to cap the velocity and the time available before reaching an edge. It sends a pulse of up to 250 ms, shortened by the requested timeout and the available travel, and sends `Stop` at the end. An incoming `Stop` can interrupt the pulse or cancel a move while its position is still being checked. |
 | `RelativeMove` | Frigate uses a relative FOV translation for click-to-center and autotracking. The proxy advertises `TranslationSpaceFov` and treats the PanTilt translation as fractions of the horizontal and vertical FOV. It emulates the move with timed `ContinuousMove` and `Stop` commands. With limits, it checks the current position and reduces each requested displacement before moving. This emulation handles pan and tilt. |
 | `AbsoluteMove` | The request supplies a target in ONVIF position units. With limits, the proxy clamps a PanTilt target to the configured interval on each axis. A target with an explicit position space must use the generic PanTilt space. Without limits, the proxy forwards the request. |
+
 | `GotoPreset` | With limits, the proxy requests `GetPresets` for the supplied profile using the incoming authentication. It forwards the recall if the camera supplies valid coordinates inside the configured range for that preset. The check covers the reported destination. |
+
+For cameras that reject reused ONVIF username tokens, create `secrets.yaml` next
+to `cameras.yaml` and use the exact camera name and the password of the ONVIF
+account Frigate uses:
+
+```yaml
+cameras:
+  nomi:
+    onvif_password: "your-camera-password"
+```
+
+In Docker Compose, add `./secrets.yaml:/app/config/secrets.yaml:ro` to the
+proxy service's volumes. Set `SECRETS_PATH` to use a different file.
+Restart the proxy after changing the file. The proxy checks Frigate's original
+token with the camera before generating fresh tokens for emulated moves and stops.
+Git and the Docker build context exclude `secrets.yaml`.
 
 With limits active, the proxy rejects `GotoHomePosition` and `GeoMove`.
 It also rejects signed `RelativeMove` and `ContinuousMove` requests that

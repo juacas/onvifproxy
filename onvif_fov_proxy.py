@@ -516,6 +516,31 @@ def load_config() -> dict:
     return cameras
 
 
+def load_onvif_passwords(path: Path) -> dict[str, str]:
+    try:
+        contents = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError):
+        raise ValueError(f"No se pudo leer el fichero de secretos ONVIF: {path}.") from None
+    try:
+        data = yaml.safe_load(contents)
+    except yaml.YAMLError:
+        raise ValueError(f"El fichero de secretos ONVIF contiene YAML inválido: {path}.") from None
+    if data is None:
+        return {}
+    cameras = data.get("cameras") if isinstance(data, dict) else None
+    if not isinstance(cameras, dict):
+        raise ValueError("El fichero de secretos ONVIF necesita un mapa cameras.")
+    passwords = {}
+    for name, cfg in cameras.items():
+        password = cfg.get("onvif_password") if isinstance(cfg, dict) else None
+        if not isinstance(name, str) or not name.strip() or not isinstance(password, str) or not password:
+            raise ValueError("Cada cámara en secrets.yaml debe tener una contraseña onvif_password de texto.")
+        passwords[name] = password
+    return passwords
+
+
 def extract_soap_parts(xml_bytes: bytes):
     root = ET.fromstring(xml_bytes)
     ns = {
@@ -683,7 +708,8 @@ def update_move_status(root, status: dict) -> str | None:
     )
 
 
-def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_locks=None) -> FastAPI:
+def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_locks=None,
+                      onvif_password: str | None = None) -> FastAPI:
     app = FastAPI(title=f"ONVIF FOV Proxy - {cam_name}")
     if running_cameras is None:
         running_cameras = {cam_name: cfg}
@@ -718,8 +744,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         previous, _ = position_samples.get(profile_token, (None, None))
         position_samples[profile_token] = (previous, asyncio.get_running_loop().time())
 
-    async def limited_position(client, path, security_header, profile_token, *,
-                               soap_namespace=SOAP_NS, incoming_headers=None, require_generic_space=False):
+    async def motion_status(client, path, security_header, profile_token, *,
+                            soap_namespace=SOAP_NS, incoming_headers=None):
         payload = GET_STATUS_TEMPLATE.format(
             soap_namespace=soap_namespace, security_header=security_header, profile_token=profile_token,
         )
@@ -729,9 +755,17 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 onvif_action_headers(soap_namespace, "GetStatus", incoming_headers),
             ), timeout=1.0)
             response.raise_for_status()
-            return parse_position(ET.fromstring(response.content), require_generic_space=require_generic_space)
+            return ET.fromstring(response.content)
         except (asyncio.TimeoutError, httpx.HTTPError, ET.ParseError) as exc:
             raise LimitError("No se pudo comprobar la posición ONVIF; no se envió ninguna orden nueva.") from exc
+
+    async def limited_position(client, path, security_header, profile_token, *,
+                               soap_namespace=SOAP_NS, incoming_headers=None, require_generic_space=False):
+        status = await motion_status(
+            client, path, security_header, profile_token,
+            soap_namespace=soap_namespace, incoming_headers=incoming_headers,
+        )
+        return parse_position(status, require_generic_space=require_generic_space)
 
     async def check_preset_limits(client, url, body, forward_headers, limits):
         root = ET.fromstring(body)
@@ -792,11 +826,9 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     async def perform_timed_fov_moves(client, path, headers, security_header, profile_token, dx, dy, moves,
                                       security_factory=None, *, interruption=None, soap_namespace=SOAP_NS):
         def action_headers(operation):
-            if interruption is not None:
+            if interruption is not None or security_factory is not None:
                 return onvif_action_headers(soap_namespace, operation, headers)
-            if security_factory is None:
-                return headers
-            return {**headers, "content-type": f'application/soap+xml; charset=utf-8; action="{PTZ_NS}/{operation}"'}
+            return headers
 
         executed = False
         for vx, vy, duration in moves:
@@ -924,12 +956,26 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     async def execute_emulated_fov_move(
         client: httpx.AsyncClient, path: str, headers: dict,
         security_header: str, profile_token: str, dx: float, dy: float, *, security_factory=None,
+        authenticate_forwarded=False,
     ):
         if move_lock.locked():
             logger.debug(f"[{cam_name}] Movimiento descartado: motor ocupado")
             return None
 
         async with move_lock:
+            upstream_status = None
+            if authenticate_forwarded:
+                movement_interrupted.clear()
+                try:
+                    upstream_status = await motion_status(
+                        client, path, security_header, profile_token, incoming_headers=headers,
+                    )
+                except LimitError as exc:
+                    raise LimitError("La cámara no validó la autenticación ONVIF de RelativeMove.") from exc
+                if upstream_status.find(f"./{{{SOAP_NS}}}Body/{{{PTZ_NS}}}GetStatusResponse") is None:
+                    raise LimitError("La cámara no validó la autenticación ONVIF de RelativeMove.")
+                if movement_interrupted.is_set():
+                    raise LimitError("Se solicitó Stop mientras se comprobaba RelativeMove.")
             limits = configured_limits(cfg)
             limited_axes = set()
             if limits is not None:
@@ -945,9 +991,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     ) from exc
                 if abs(dx) <= 0.01 and abs(dy) <= 0.01:
                     return set()
-                position = await limited_position(
-                    client, path, security_factory() if security_factory else security_header, profile_token,
-                )
+                if upstream_status is not None:
+                    position = parse_position(upstream_status)
+                else:
+                    position = await limited_position(
+                        client, path, security_factory() if security_factory else security_header, profile_token,
+                    )
                 bounded_dx, bounded_dy = clamp_fov_displacement(dx, dy, position, limits, scale)
                 if bounded_dx != dx:
                     limited_axes.add("pan")
@@ -1787,10 +1836,28 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 )
                 return soap_fault_response(cam_name, reason)
             if operation == "RelativeMove":
-                sec_header, token, dx, dy = extract_soap_parts(body)
                 try:
+                    sec_header, token, dx, dy = extract_soap_parts(body)
+                    security_factory = None
+                    if onvif_password is not None:
+                        root = ET.fromstring(body)
+                        if root.find(".//{http://www.w3.org/2000/09/xmldsig#}Signature") is not None:
+                            raise LimitError("No se puede modificar un movimiento firmado.")
+                        security = root.find(f"./{{{SOAP_NS}}}Header/{{{WSSE}}}Security")
+                        username = (
+                            security.findtext(f"./{{{WSSE}}}UsernameToken/{{{WSSE}}}Username")
+                            if security is not None else None
+                        )
+                        if not username:
+                            raise LimitError("RelativeMove requiere un UsernameToken ONVIF.")
+                        sec_header = ET.tostring(security, encoding="unicode")
+
+                        def security_factory():
+                            return ET.tostring(username_security(username, onvif_password), encoding="unicode")
+
                     limited_axes = await execute_emulated_fov_move(
-                        client, f"/{path}", forward_headers, sec_header, escape(token), dx, dy
+                        client, f"/{path}", forward_headers, sec_header, escape(token), dx, dy,
+                        security_factory=security_factory, authenticate_forwarded=security_factory is not None,
                     )
                     if limited_axes is None:
                         raise LimitError("La cámara está ocupada.")
@@ -1913,12 +1980,17 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
 
 async def main():
     cameras = load_config()
+    secrets_path = Path(os.getenv("SECRETS_PATH") or Path(CONFIG_PATH).with_name("secrets.yaml"))
+    passwords = load_onvif_passwords(secrets_path)
     camera_locks = {name: asyncio.Lock() for name in cameras}
     servers = []
     for name, cfg in cameras.items():
         port = cfg["proxy_port"]
         logger.info(f"Iniciando proxy para '{name}' en puerto {port} -> {cfg['ip']}:{cfg.get('onvif_port', 2020)}")
-        app = create_camera_app(name, cfg, running_cameras=cameras, camera_locks=camera_locks)
+        app = create_camera_app(
+            name, cfg, running_cameras=cameras, camera_locks=camera_locks,
+            onvif_password=passwords.get(name),
+        )
         config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level=LOG_LEVEL.lower())
         servers.append(uvicorn.Server(config).serve())
 
