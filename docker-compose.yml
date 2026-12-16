@@ -4,6 +4,7 @@ services:
     container_name: onvif-fov-proxy
     restart: unless-stopped
     ports:
+      - 8801:8801
       - 8211:8211
       - 8210:8210
     volumes:
