@@ -120,3 +120,40 @@ class HumanDetectionTests(unittest.TestCase):
                 })
                 self.assertEqual(response.status_code, 502)
                 self.assertIn('Enable', response.json()['detail'])
+
+class FullcolorLightTests(unittest.TestCase):
+    def test_fullcolor_uses_type_three_and_capability(self):
+        class Camera:
+            calls = []
+            supported = True
+
+            def __init__(self, *args):
+                pass
+
+            def call(self, method, params=None):
+                self.calls.append((method, copy.deepcopy(params)))
+                if method == 'CoaxialControlIO.getCaps':
+                    return {'caps': {'SupportControlFullcolorLight': self.supported}}
+                return {}
+
+            def close(self):
+                pass
+
+        config = {'camera_model': 'imou', 'ip': 'camera', 'proxy_port': 8000}
+        with patch('dahua_camera.DVRIP', Camera):
+            with TestClient(create_camera_app('cam', config)) as client:
+                for operation, io in [('fullcolor_on', 1), ('fullcolor_off', 2)]:
+                    response = client.post('/calibration/native/operation', json={
+                        'username': 'admin', 'password': 'test', 'operation': operation,
+                    })
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(Camera.calls[-1], (
+                        'CoaxialControlIO.control',
+                        {'channel': 0, 'info': [{'Type': 3, 'IO': io, 'TriggerMode': 2}]},
+                    ))
+                Camera.supported = False
+                response = client.post('/calibration/native/operation', json={
+                    'username': 'admin', 'password': 'test', 'operation': 'fullcolor_on',
+                })
+                self.assertEqual(response.status_code, 502)
+                self.assertEqual(Camera.calls[-1][0], 'CoaxialControlIO.getCaps')

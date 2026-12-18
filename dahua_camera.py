@@ -197,7 +197,7 @@ def register_dahua_routes(app, cfg, check_calibration_origin, calibration_data):
         data = await calibration_data(request)
         operation = data.get("operation")
         operations = {
-            "light_on", "light_off", "light_auto", "privacy_on", "privacy_off",
+            "light_on", "light_off", "light_auto", "fullcolor_on", "fullcolor_off", "privacy_on", "privacy_off",
             "tracking_on", "tracking_off", "human_on", "human_off", "alarm_on", "alarm_off", "reboot",
         }
         if operation not in operations:
@@ -224,6 +224,15 @@ def register_dahua_routes(app, cfg, check_calibration_origin, calibration_data):
                     camera.call("CoaxialControlIO.control", {
                         "channel": 0,
                         "info": [{"Type": 1, "IO": 1 if operation == "light_on" else 2, "TriggerMode": 2}],
+                    })
+                    return
+                if operation in ("fullcolor_on", "fullcolor_off"):
+                    caps = camera.call("CoaxialControlIO.getCaps", {"channel": 0}).get("caps", {})
+                    if not caps.get("SupportControlFullcolorLight"):
+                        raise NativeError("La cámara no anuncia control FullcolorLight.")
+                    camera.call("CoaxialControlIO.control", {
+                        "channel": 0,
+                        "info": [{"Type": 3, "IO": 1 if operation == "fullcolor_on" else 2, "TriggerMode": 2}],
                     })
                     return
                 if operation == "light_auto":

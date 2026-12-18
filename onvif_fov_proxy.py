@@ -27,6 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from fov_math import EstimatedPosition, calculate_fov_move, calculate_sequential_fov_moves
 from onvif_security import WSSE, username_security
 from dahua_camera import register_dahua_routes
+from dahua_mqtt import DahuaMQTT, load_mqtt_config
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -2266,8 +2267,10 @@ async def main():
     cameras = load_config()
     secrets_path = Path(os.getenv("SECRETS_PATH") or Path(CONFIG_PATH).with_name("secrets.yaml"))
     passwords = load_onvif_passwords(secrets_path)
+    mqtt_config, camera_secrets = load_mqtt_config(secrets_path)
     camera_locks = {name: asyncio.Lock() for name in cameras}
     servers = []
+    apps = {}
     for name, cfg in cameras.items():
         port = cfg["proxy_port"]
         logger.info(f"Iniciando proxy para '{name}' en puerto {port} -> {cfg['ip']}:{cfg.get('onvif_port', 2020)}")
@@ -2275,10 +2278,19 @@ async def main():
             name, cfg, running_cameras=cameras, camera_locks=camera_locks,
             onvif_password=passwords.get(name),
         )
+        apps[name] = app
         config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level=LOG_LEVEL.lower())
         servers.append(uvicorn.Server(config).serve())
 
-    await asyncio.gather(*servers)
+    mqtt_task = None
+    if mqtt_config:
+        mqtt_task = asyncio.create_task(DahuaMQTT(mqtt_config, cameras, apps, camera_secrets).run())
+    try:
+        await asyncio.gather(*servers)
+    finally:
+        if mqtt_task:
+            mqtt_task.cancel()
+            await asyncio.gather(mqtt_task, return_exceptions=True)
 
 
 if __name__ == "__main__":

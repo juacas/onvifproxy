@@ -193,6 +193,11 @@
             <button type="button" data-native-operation="light_auto">Automática</button>
           </div>
           <div class="native-operations">
+            <span>FullcolorLight (Type=3)</span>
+            <button type="button" data-native-operation="fullcolor_on">Encender</button>
+            <button type="button" data-native-operation="fullcolor_off">Apagar</button>
+          </div>
+          <div class="native-operations">
             <span>Privacidad</span>
             <button type="button" data-native-operation="privacy_on">Activar</button>
             <button type="button" data-native-operation="privacy_off">Desactivar</button>
@@ -365,7 +370,7 @@
         const controls = {
           SupportControlLight: {label: "Luz blanca", on: "light_on", off: "light_off"},
           SupportControlSpeaker: {label: "Alarma sonora", on: "alarm_on", off: "alarm_off"},
-          SupportControlFullcolorLight: {label: "Luz a color"},
+          SupportControlFullcolorLight: {label: "FullcolorLight (Type=3)", on: "fullcolor_on", off: "fullcolor_off"},
         };
         $("native-caps").replaceChildren();
         for (const [name, value] of Object.entries(caps)) {
@@ -460,7 +465,7 @@
           $("native-json").value = JSON.stringify(result.exchanges || [], null, 2);
           if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
           if (operation === "reboot") $("native-status").textContent = "Reinicio solicitado.";
-          else if (["alarm_on", "alarm_off", "light_on", "light_off"].includes(operation)) $("native-status").textContent = "La cámara aceptó la orden. El estado físico del dispositivo no se ha podido verificar.";
+          else if (["alarm_on", "alarm_off", "light_on", "light_off", "fullcolor_on", "fullcolor_off"].includes(operation)) $("native-status").textContent = "La cámara aceptó la orden. El estado físico del dispositivo no se ha podido verificar.";
           else $("native-status").textContent = "Operación enviada. Si la configuración estaba abierta, vuelve a leerla antes de guardar.";
         } catch (error) {
           $("native-status").textContent = error.message;

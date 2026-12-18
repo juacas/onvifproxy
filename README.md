@@ -665,3 +665,27 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 **Made with ❤️ for the Frigate and Home Automation communities**
 
 [⬆ Back to Top](#onvif-proxy-for-cameras-with-limited-ptz-support)
+## Home Assistant MQTT discovery
+
+For cameras with `camera_model: imou` or `dahua`, configure the broker in
+`secrets.yaml` alongside the camera passwords:
+
+```yaml
+mqtt:
+  host: mosquitto.local
+  port: 1883
+  user: mqtt-user
+  password: mqtt-password
+```
+
+The proxy uses the `onvif_password` for the camera's native login and defaults
+to the `admin` username. An `onvif_user` entry under that camera in
+`secrets.yaml` selects another account. When the broker is configured, the proxy
+publishes Home Assistant MQTT discovery buttons and switches for the supported
+white-light and speaker controls. Switch state records the last command accepted
+by the camera. It starts unknown and may differ from the physical output, since
+some cameras do not report output status or switch outputs off automatically. It refreshes camera availability and republishes discovery
+after reconnecting. The buttons send local DVRIP commands. A successful response
+confirms that the camera accepted the command, and the physical output may need
+separate verification. FullcolorLight uses experimental `Type=3` commands whose
+physical effect depends on the camera.
