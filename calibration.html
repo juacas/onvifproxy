@@ -30,6 +30,21 @@
     .ptz { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin: 1rem 0; }
     .ptz button { min-height: 3rem; }
     .calibration-block { margin: 1.5rem 0; }
+    .native-operations { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .5rem 0; }
+    .native-operations span { min-width: 7rem; }
+    .native-table { margin: 1rem 0; }
+    .native-section > summary { font-size: 1.15rem; font-weight: 600; cursor: pointer; }
+    .native-node { margin: .25rem 0 .25rem .7rem; padding-left: .7rem; border-left: 1px solid #53697c; }
+    .native-node > summary { cursor: pointer; overflow-wrap: anywhere; }
+    .native-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(6rem, .65fr) minmax(10rem, 1.5fr); align-items: center; gap: .6rem; min-width: 0; padding: .25rem 0; }
+    .native-row > * { min-width: 0; overflow-wrap: anywhere; }
+    .native-row input { width: 100%; box-sizing: border-box; padding: .3rem; }
+    .native-row input[type="checkbox"] { width: auto; justify-self: start; }
+    .native-description { color: #b8c8d8; }
+    @media (max-width: 600px) {
+      .native-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .native-description { grid-column: 1 / -1; }
+    }
     .calibration-tabs { display: flex; gap: .4rem; border-bottom: 1px solid #698097; }
     .calibration-tabs button { border-radius: .35rem .35rem 0 0; border-bottom: 0; background: transparent; }
     .calibration-tabs button[aria-selected="true"] { background: #295e84; }
@@ -74,6 +89,7 @@
           <button id="limits-tab" type="button" role="tab" aria-selected="true" aria-controls="limits-panel">Limits</button>
           <button id="fov-tab" type="button" role="tab" aria-selected="false" aria-controls="fov-panel" tabindex="-1">Calibración FOV</button>
           <button id="onvif-tab" type="button" role="tab" aria-selected="false" aria-controls="onvif-panel" tabindex="-1">ONVIF</button>
+          <button id="native-tab" type="button" role="tab" aria-selected="false" aria-controls="native-panel" tabindex="-1" hidden>Cámara</button>
         </div>
         <div id="limits-panel" role="tabpanel" aria-labelledby="limits-tab">
           <h3>Límites PTZ</h3>
@@ -168,6 +184,59 @@
           <p id="onvif-status" role="status" aria-live="polite"></p>
           <div id="onvif-exchanges"></div>
         </div>
+        <div id="native-panel" role="tabpanel" aria-labelledby="native-tab" hidden>
+          <h3>Operaciones</h3>
+          <div class="native-operations">
+            <span>Luz blanca</span>
+            <button type="button" data-native-operation="light_on">Encender</button>
+            <button type="button" data-native-operation="light_off">Apagar</button>
+            <button type="button" data-native-operation="light_auto">Automática</button>
+          </div>
+          <div class="native-operations">
+            <span>Privacidad</span>
+            <button type="button" data-native-operation="privacy_on">Activar</button>
+            <button type="button" data-native-operation="privacy_off">Desactivar</button>
+          </div>
+          <div class="native-operations">
+            <span>Seguimiento</span>
+            <button type="button" data-native-operation="tracking_on">Activar</button>
+            <button type="button" data-native-operation="tracking_off">Desactivar</button>
+          </div>
+          <div class="native-operations">
+            <span>Detección IA de personas</span>
+            <button type="button" data-native-operation="human_on">Activar</button>
+            <button type="button" data-native-operation="human_off">Desactivar</button>
+          </div>
+          <div class="native-operations">
+            <span>Alarma sonora</span>
+            <button type="button" data-native-operation="alarm_on">Lanzar alarma</button>
+            <button type="button" data-native-operation="alarm_off">Parar alarma</button>
+          </div>
+          <button type="button" data-native-operation="reboot">Reiniciar cámara</button>
+          <p>El modo automático modifica los perfiles de iluminación de la cámara.</p>
+          <h3>Capacidades de control</h3>
+          <button type="button" id="native-caps-load">Consultar capacidades</button>
+          <div id="native-caps"></div>
+          <h3>Métodos RPC anunciados</h3>
+          <div class="native-operations">
+            <button type="button" id="native-methods-load">Consultar métodos</button>
+            <label>Servicio adicional <input id="native-service" type="text" placeholder="Nombre del servicio"></label>
+            <button type="button" id="native-service-load">Consultar servicio</button>
+          </div>
+          <label>Método <select id="native-method"><option value="">Consulta los métodos disponibles</option></select></label>
+          <button type="button" id="native-method-add">Añadir llamada</button>
+          <label for="native-calls">Llamadas RPC en orden</label>
+          <textarea id="native-calls" rows="7" spellcheck="false">[]</textarea>
+          <p>Indica parámetros en JSON. Para utilizar la instancia creada por la llamada anterior, escribe <code>"object": "$last"</code>.</p>
+          <button type="button" id="native-method-run">Ejecutar llamadas</button>
+          <h3>Configuración</h3>
+          <button id="native-load" type="button">Leer configuración</button>
+          <button id="native-save" type="button" disabled>Configurar cámara</button>
+          <p id="native-status" role="status" aria-live="polite"></p>
+          <div id="native-sections"></div>
+          <label for="native-json">JSON intercambiado con la cámara</label>
+          <textarea id="native-json" rows="12" wrap="off" spellcheck="false" readonly></textarea>
+        </div>
       </section>
       <h2><label for="camera-yaml">Editar cameras.yaml</label></h2>
       <textarea id="camera-yaml" rows="18" wrap="off" spellcheck="false" autocapitalize="off" aria-describedby="yaml-status" readonly></textarea>
@@ -198,6 +267,356 @@
     const $ = id => document.getElementById(id);
     let busy = false;
     const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    let nativeOriginal = {};
+    const nativeTreeState = new Map();
+    const nativeTableDescriptions = {
+      Network: "Interfaces y parámetros de red de la cámara.", IPv6: "Configuración de conectividad IPv6.",
+      General: "Nombre del dispositivo y opciones generales de acceso.", Language: "Idioma de la cámara.",
+      Locales: "Formato de hora y horario de verano.", NTP: "Sincronización del reloj con servidores NTP.",
+      Web: "Servicio web de la cámara.", Https: "Servicio web cifrado y certificados.", RTSP: "Servicio de vídeo RTSP y puertos RTP.",
+      DVRIP: "Servicio nativo Dahua y sus conexiones.", VSP_ONVIF: "Disponibilidad del servicio ONVIF.", VSP_CGI: "Disponibilidad de la interfaz CGI.", AutoMaintain: "Programación de mantenimiento automático.",
+      VideoColor: "Ajustes de color de la imagen para cada perfil horario.", VideoImageControl: "Orientación y reflejo de la imagen.",
+      VideoInSharpness: "Nitidez de la imagen.", VideoInExposure: "Exposición y ganancia del sensor.", VideoInDenoise: "Reducción de ruido de imagen.",
+      VideoInBacklight: "Compensación de contraluz y rango dinámico.", VideoInWhiteBalance: "Balance de blancos y ganancias de color.",
+      VideoInDayNight: "Cambio entre modos diurno y nocturno.", VideoInOptions: "Opciones y ajustes de la entrada de vídeo anunciados por la cámara.",
+      Lighting: "Control de iluminación de la cámara.", Lighting_V2: "Control de iluminación por tipo de luz.", LightingScheme: "Esquema de iluminación seleccionado.", LightGlobal: "Control general de iluminación.",
+      VideoWidget: "Textos, hora y máscaras superpuestos en el vídeo.", Encode: "Codificación de los flujos de vídeo, audio e instantáneas.",
+      SmartEncode: "Codificación inteligente de los flujos.", Record: "Programación y opciones de grabación.", RecordMode: "Modo de grabación de cada flujo.", SnapMode: "Modo de captura de instantáneas.",
+      RecordStoragePoint: "Destino de grabaciones e instantáneas según su origen.", StorageGlobal: "Opciones generales de almacenamiento.", StorageGroup: "Grupo de almacenamiento, retención y sobrescritura.",
+      AudioInputVolume: "Nivel de entrada del micrófono.", AudioOutputVolume: "Nivel de salida del altavoz.", AudioInDenoise: "Reducción de ruido del audio de entrada.",
+      MotionDetect: "Detección de movimiento, zonas y acciones asociadas.", SmartMotionDetect: "Detección inteligente de objetos y acciones asociadas.",
+      AudioDetect: "Detección de anomalías o cambios de sonido y acciones asociadas.", BlindDetect: "Detección de ocultación de la imagen y acciones asociadas.",
+      UnFocusDetect: "Detección de imagen desenfocada y acciones asociadas.", LeSmartTrack: "Seguimiento automático de objetos detectados.", DeviceAbility: "Funciones que el dispositivo declara disponibles."
+    };
+    const nativeFieldDescriptions = {
+      Enable: "Activa o desactiva esta función en el contexto indicado por la ruta.", enable: "Activa o desactiva esta función en el contexto indicado por la ruta.",
+      ServiceStart: "Activa el servicio.", Mode: "Selecciona el modo de funcionamiento de esta opción.", Name: "Nombre asignado al elemento.", Type: "Tipo o categoría seleccionada.",
+      Address: "Dirección configurada para este elemento.", Port: "Puerto de red utilizado por el servicio.", TCPPort: "Puerto TCP del servicio.", UDPPort: "Puerto UDP del servicio.", Hostname: "Nombre de red del dispositivo.", Domain: "Dominio de red configurado.",
+      DefaultInterface: "Interfaz de red predeterminada.", DHCPEnable: "Activa la asignación automática de red por DHCP.", IPAddress: "Dirección IP configurada.", SubnetMask: "Máscara de la subred.", Gateway: "Puerta de enlace de la red.",
+      PrimaryDNS: "Servidor DNS principal.", SecondaryDNS: "Servidor DNS secundario.", MaxConnections: "Número máximo de conexiones admitidas.",
+      MachineName: "Nombre configurado para la cámara.", LockLoginEnable: "Activa el bloqueo de acceso tras intentos fallidos.", LockLoginTimes: "Número de intentos fallidos para el bloqueo.", LoginFailLockTime: "Tiempo de bloqueo tras fallos de acceso.",
+      TimeZone: "Zona horaria configurada.", TimeZoneDesc: "Descripción de la zona horaria.", UpdatePeriod: "Intervalo de actualización configurado.", TimeFormat: "Formato de presentación de la hora.", DSTEnable: "Activa el horario de verano.", DSTStart: "Inicio del horario de verano.", DSTEnd: "Fin del horario de verano.",
+      Brightness: "Nivel de brillo de la imagen.", Contrast: "Nivel de contraste de la imagen.", Saturation: "Nivel de saturación de color.", Hue: "Ajuste del tono de color.", Gamma: "Corrección gamma de la imagen.", ChromaSuppress: "Supresión de ruido de color.", Style: "Estilo de imagen seleccionado.",
+      Sharpness: "Nivel de nitidez.", Mirror: "Refleja la imagen horizontalmente.", Flip: "Invierte la imagen verticalmente.", Rotate90: "Giro de la imagen en incrementos de 90 grados.",
+      AntiFlicker: "Configuración para reducir el parpadeo de la iluminación.", Compensation: "Compensación de la exposición.", Gain: "Ganancia del sensor.", GainMin: "Límite inferior de ganancia.", GainMax: "Límite superior de ganancia.", AutoGainMax: "Límite de ganancia automática.", SlowShutter: "Permite usar obturación lenta.", WideDynamicRange: "Nivel del rango dinámico amplio.", WideDynamicRangeMode: "Modo del rango dinámico amplio.",
+      Backlight: "Ajuste de compensación de contraluz.", BacklightMode: "Modo de compensación de contraluz.", BacklightRegion: "Región utilizada para compensar el contraluz.", GlareInhibition: "Nivel de reducción de deslumbramiento.",
+      GainRed: "Ganancia del canal rojo para el balance de blancos.", GainGreen: "Ganancia del canal verde para el balance de blancos.", GainBlue: "Ganancia del canal azul para el balance de blancos.", ColorTemperatureLevel: "Nivel de temperatura de color.",
+      Sensitivity: "Sensibilidad de la función indicada por la ruta.", Sensitive: "Sensibilidad de la zona o del control indicado por la ruta.", Threshold: "Umbral de activación de la zona.", Delay: "Retardo configurado para la función.",
+      LightType: "Tipo de iluminación controlada.", Light: "Nivel de iluminación configurado.", PercentOfMaxBrightness: "Intensidad expresada como porcentaje del máximo.", LightingMode: "Modo de iluminación seleccionado.",
+      VideoEnable: "Activa el vídeo en este perfil de codificación.", AudioEnable: "Activa el audio en este perfil de codificación.", Compression: "Códec de compresión seleccionado.", Width: "Anchura de la imagen en píxeles.", Height: "Altura de la imagen en píxeles.", FPS: "Fotogramas por segundo.", BitRate: "Tasa de bits del vídeo.", Bitrate: "Tasa de bits del audio.", GOP: "Intervalo entre imágenes clave en fotogramas.", Quality: "Nivel de calidad configurado.", Profile: "Perfil del códec.", BitRateControl: "Modo de control de tasa de bits.", Frequency: "Frecuencia de muestreo del audio.", Depth: "Profundidad de muestra del audio.",
+      Stream: "Flujo asociado a la grabación.", PreRecord: "Tiempo de grabación previo al evento.", TimeSection: "Intervalo horario configurado.", OverWrite: "Permite sobrescribir grabaciones almacenadas.", FileHoldTime: "Tiempo de conservación de archivos.",
+      ObjectTypes: "Tipos de objetos considerados por la detección.", Human: "Incluye personas en la detección.", Region: "Representación de la región de detección.", Window: "Límites de la ventana de detección.",
+      MotionDetectWindow: "Zona de detección de movimiento.", EventHandler: "Acciones vinculadas al evento.", LightingLink: "Asociación de la iluminación con el evento.", VoiceEnable: "Activa la acción de voz o sonido asociada al evento.",
+      RecordEnable: "Activa la grabación asociada al evento.", SnapshotEnable: "Activa las instantáneas asociadas al evento.", MailEnable: "Activa el correo asociado al evento.", LogEnable: "Registra el evento en el dispositivo.",
+      AnomalyDetect: "Activa la detección de anomalías de audio.", MutationDetect: "Activa la detección de cambios bruscos de audio.", MutationThreold: "Umbral de detección de cambios de audio.",
+      SmartTrack: "Indica si el dispositivo admite seguimiento inteligente.", WhiteLightLink: "Indica si el dispositivo admite asociar la luz blanca a eventos.", WhiteLightFill: "Indica la disponibilidad de luz blanca de relleno.", LocalStore: "Indica la disponibilidad de almacenamiento local.", Led: "Indica la disponibilidad de un indicador luminoso.", AlarmSpeaker: "Indica la disponibilidad de un altavoz de alarma."
+    };
+    function nativeDescription(table, path) {
+      const keys = path.filter(part => !/^\d+$/.test(part));
+      const key = keys.at(-1);
+      if (table === "SmartMotionDetect") {
+        if (key === "Enable" && !keys.includes("EventHandler")) return "Activa o desactiva la detección inteligente en este canal.";
+        if (key === "Sensitivity") return "Sensibilidad de detección. La API documenta Low, Middle y High.";
+        if (key === "Human") return "Incluye personas como objetivo de la detección inteligente.";
+        if (key === "Vehicle") return "Incluye vehículos como objetivo de la detección inteligente.";
+        if (key === "Animal") return "Incluye animales como objetivo cuando la cámara lo admite.";
+        if (key === "SmartTrack") return "Activa el seguimiento inteligente asociado a la detección cuando la cámara lo admite.";
+      }
+      if (key && nativeFieldDescriptions[key]) return nativeFieldDescriptions[key];
+      return `Campo ${path.join(".") || "valor"} de ${table}. No hay una descripción disponible para este parámetro.`;
+    }
+    fetch("/calibration/native/model").then(response => response.json()).then(model => {
+      $("native-tab").hidden = !model.enabled;
+    }).catch(() => {});
+    async function nativeRequest(changes, {appendTrace = false, account = onvifAccount()} = {}) {
+      const previousTrace = appendTrace && $("native-json").value ? JSON.parse($("native-json").value) : [];
+      if (!appendTrace) $("native-json").value = "";
+      const response = await fetch("/calibration/native/config", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...account, ...(changes === undefined ? {} : {changes})})
+      });
+      const result = await response.json();
+      $("native-json").value = JSON.stringify([...previousTrace, ...(result.exchanges || [])], null, 2);
+      if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+      return result;
+    }
+    async function nativeRpc(body) {
+      $("native-json").value = "";
+      const response = await fetch("/calibration/native/rpc", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...onvifAccount(), ...body})
+      });
+      const result = await response.json();
+      $("native-json").value = JSON.stringify(result.exchanges || [], null, 2);
+      if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+      return result;
+    }
+    $("native-caps-load").addEventListener("click", async () => {
+      const button = $("native-caps-load");
+      try {
+        button.disabled = true;
+        $("native-status").textContent = "Consultando capacidades…";
+        const result = await nativeRpc({calls: [{method: "CoaxialControlIO.getCaps", params: {channel: 0}}]});
+        const reply = result.results[0];
+        if (!reply || !reply.result || !reply.params || typeof reply.params.caps !== "object" || !reply.params.caps) {
+          throw new Error("La cámara no devolvió las capacidades de control.");
+        }
+        const caps = reply.params.caps;
+        const controls = {
+          SupportControlLight: {label: "Luz blanca", on: "light_on", off: "light_off"},
+          SupportControlSpeaker: {label: "Alarma sonora", on: "alarm_on", off: "alarm_off"},
+          SupportControlFullcolorLight: {label: "Luz a color"},
+        };
+        $("native-caps").replaceChildren();
+        for (const [name, value] of Object.entries(caps)) {
+          const info = controls[name];
+          const row = document.createElement("div");
+          row.className = "native-operations";
+          const label = document.createElement("span");
+          label.textContent = `${info?.label || name} (${name}): ${JSON.stringify(value)}`;
+          row.append(label);
+          if (info?.on && (value === true || value === 1)) {
+            for (const [text, action] of [["Activar", info.on], ["Desactivar", info.off]]) {
+              const control = document.createElement("button");
+              control.type = "button";
+              control.textContent = text;
+              control.addEventListener("click", () => {
+                document.querySelector(`[data-native-operation="${action}"]`).click();
+              });
+              row.append(control);
+            }
+          } else if (value === true || value === 1) {
+            const status = document.createElement("small");
+            status.textContent = "Control independiente sin identificar";
+            row.append(status);
+          }
+          $("native-caps").append(row);
+        }
+        $("native-status").textContent = "Capacidades consultadas.";
+      } catch (error) {
+        $("native-status").textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    async function loadNativeMethods(service) {
+      try {
+        $("native-status").textContent = "Consultando métodos…";
+        const result = await nativeRpc(service ? {service} : {});
+        if (!service) $("native-method").replaceChildren(new Option("Selecciona un método", ""));
+        const existing = new Set(Array.from($("native-method").options, option => option.value));
+        for (const methods of Object.values(result.methods)) {
+          for (const method of methods) {
+            if (!existing.has(method)) {
+              $("native-method").add(new Option(method, method));
+              existing.add(method);
+            }
+          }
+        }
+        $("native-status").textContent = `Métodos disponibles: ${existing.size - 1}.`;
+      } catch (error) { $("native-status").textContent = error.message; }
+    }
+    $("native-methods-load").addEventListener("click", () => loadNativeMethods());
+    $("native-service-load").addEventListener("click", () => {
+      const service = $("native-service").value.trim();
+      if (!service) { $("native-status").textContent = "Indica el nombre del servicio."; return; }
+      loadNativeMethods(service);
+    });
+    $("native-method-add").addEventListener("click", () => {
+      try {
+        const method = $("native-method").value;
+        if (!method) throw new Error("Selecciona un método.");
+        const calls = JSON.parse($("native-calls").value);
+        if (!Array.isArray(calls)) throw new Error("Las llamadas deben formar una lista JSON.");
+        calls.push({method, params: null});
+        $("native-calls").value = JSON.stringify(calls, null, 2);
+      } catch (error) { $("native-status").textContent = error.message; }
+    });
+    $("native-method-run").addEventListener("click", async () => {
+      try {
+        const calls = JSON.parse($("native-calls").value);
+        $("native-method-run").disabled = true;
+        $("native-status").textContent = "Ejecutando llamadas…";
+        const result = await nativeRpc({calls});
+        const failed = result.results.find(reply => reply.result === false);
+        $("native-status").textContent = failed ? "La cámara rechazó una llamada. Revisa el JSON." : "Llamadas completadas. Revisa el JSON.";
+      } catch (error) { $("native-status").textContent = error.message; }
+      finally { $("native-method-run").disabled = false; }
+    });
+    for (const button of document.querySelectorAll("[data-native-operation]")) {
+      button.addEventListener("click", async () => {
+        const operation = button.dataset.nativeOperation;
+        if (operation === "reboot" && !window.confirm("¿Reiniciar la cámara?")) return;
+        try {
+          const account = onvifAccount();
+          for (const control of document.querySelectorAll("[data-native-operation]")) control.disabled = true;
+          $("native-status").textContent = "Ejecutando operación…";
+          $("native-json").value = "";
+          const response = await fetch("/calibration/native/operation", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({...account, operation})
+          });
+          const result = await response.json();
+          $("native-json").value = JSON.stringify(result.exchanges || [], null, 2);
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          if (operation === "reboot") $("native-status").textContent = "Reinicio solicitado.";
+          else if (["alarm_on", "alarm_off", "light_on", "light_off"].includes(operation)) $("native-status").textContent = "La cámara aceptó la orden. El estado físico del dispositivo no se ha podido verificar.";
+          else $("native-status").textContent = "Operación enviada. Si la configuración estaba abierta, vuelve a leerla antes de guardar.";
+        } catch (error) {
+          $("native-status").textContent = error.message;
+        } finally {
+          for (const control of document.querySelectorAll("[data-native-operation]")) control.disabled = false;
+        }
+      });
+    }
+    async function refreshNativeConfig(options = {}) {
+      const result = await nativeRequest(undefined, options);
+      nativeOriginal = {};
+      for (const node of $("native-sections").querySelectorAll("details[data-native-tree-key]")) {
+        nativeTreeState.set(node.dataset.nativeTreeKey, node.open);
+      }
+      $("native-sections").replaceChildren();
+      for (const [section, tables] of Object.entries(result.sections)) {
+        const group = document.createElement("details");
+        group.className = "native-section";
+        group.dataset.nativeTreeKey = JSON.stringify([section]);
+        group.open = nativeTreeState.get(group.dataset.nativeTreeKey) ?? false;
+        const title = document.createElement("summary");
+        title.textContent = section;
+        group.append(title);
+        for (const table of tables) {
+          const item = document.createElement(table.error ? "div" : "details");
+          item.className = "native-table";
+          if (!table.error) {
+            item.dataset.nativeTreeKey = JSON.stringify([section, table.name]);
+            item.open = nativeTreeState.get(item.dataset.nativeTreeKey) ?? false;
+          }
+          const heading = document.createElement(table.error ? "p" : "summary");
+          heading.textContent = table.name + (table.error ? " · No disponible: " + table.error : table.editable ? "" : " · Solo lectura");
+          item.append(heading);
+          const tableDescription = document.createElement("p");
+          tableDescription.textContent = nativeTableDescriptions[table.name] || "Configuración comunicada por la cámara.";
+          item.append(tableDescription);
+          if (!table.error) {
+            const render = (value, path, parent) => {
+              if (value !== null && typeof value === "object") {
+                const node = document.createElement("details");
+                node.className = "native-node";
+                node.dataset.nativeTreeKey = JSON.stringify([section, table.name, ...path]);
+                node.open = nativeTreeState.get(node.dataset.nativeTreeKey) ?? false;
+                const heading = document.createElement("summary");
+                heading.textContent = path.length ? path.at(-1) : table.name;
+                heading.title = path.length ? path.join(".") : table.name;
+                node.append(heading);
+                for (const [key, child] of Object.entries(value)) render(child, [...path, key], node);
+                parent.append(node);
+                return;
+              }
+              const row = document.createElement(table.editable ? "label" : "div");
+              row.className = "native-row";
+              const name = document.createElement("span");
+              name.textContent = path.length ? path.at(-1) : table.name;
+              name.title = path.length ? path.join(".") : table.name;
+              row.append(name);
+              if (table.editable) {
+                const field = document.createElement("input");
+                field.type = typeof value === "boolean" ? "checkbox" : typeof value === "number" ? "number" : "text";
+                if (field.type === "checkbox") field.checked = value;
+                else field.value = value === null ? "null" : String(value);
+                if (field.type === "number") field.step = "any";
+                field.dataset.nativeTable = table.name;
+                field.dataset.nativePath = JSON.stringify(path);
+                field.dataset.nativeType = value === null ? "null" : typeof value;
+                row.append(field);
+              } else {
+                const display = document.createElement("span");
+                display.className = "native-value";
+                display.textContent = value === null ? "null" : String(value);
+                row.append(display);
+              }
+              const description = document.createElement("small");
+              description.textContent = nativeDescription(table.name, path);
+              description.className = "native-description";
+              row.append(description);
+              parent.append(row);
+            };
+            if (table.value !== null && typeof table.value === "object") {
+              for (const [key, child] of Object.entries(table.value)) render(child, [key], item);
+            } else {
+              render(table.value, [], item);
+            }
+            nativeOriginal[table.name] = table.value;
+          }
+          group.append(item);
+        }
+        $("native-sections").append(group);
+      }
+      return Object.values(result.sections).flat().filter(table => table.error).map(table => table.name);
+    }
+    $("native-load").addEventListener("click", async () => {
+      $("native-status").textContent = "Leyendo configuración de la cámara…";
+      $("native-load").disabled = true;
+      $("native-save").disabled = true;
+      try {
+        await refreshNativeConfig();
+        $("native-save").disabled = false;
+        $("native-status").textContent = "Configuración cargada.";
+      } catch (error) { $("native-status").textContent = error.message; }
+      finally { $("native-load").disabled = false; }
+    });
+    $("native-save").addEventListener("click", async () => {
+      let statusMessage;
+      let account;
+      $("native-save").disabled = true;
+      $("native-load").disabled = true;
+      $("native-json").value = "";
+      try {
+        account = onvifAccount();
+        const changes = {};
+        const values = structuredClone(nativeOriginal);
+        for (const field of document.querySelectorAll("input[data-native-table]:not([disabled])")) {
+          const name = field.dataset.nativeTable;
+          const path = JSON.parse(field.dataset.nativePath);
+          let parent = values[name];
+          for (const key of path.slice(0, -1)) parent = parent[key];
+          let value = field.value;
+          if (field.dataset.nativeType === "boolean") value = field.checked;
+          else if (field.dataset.nativeType === "number") {
+            if (value.trim() === "" || !Number.isFinite(Number(value))) throw new Error("Valor numérico inválido en " + name + "." + path.join("."));
+            value = Number(value);
+          } else if (field.dataset.nativeType === "null") value = value === "null" ? null : value;
+          if (path.length) parent[path.at(-1)] = value;
+          else values[name] = value;
+        }
+        for (const [name, value] of Object.entries(values)) {
+          if (JSON.stringify(value) !== JSON.stringify(nativeOriginal[name])) changes[name] = {original: nativeOriginal[name], value};
+        }
+        if (!Object.keys(changes).length) {
+          statusMessage = "No hay cambios.";
+          $("native-json").value = "";
+        } else {
+          $("native-status").textContent = "Enviando cambios…";
+          const result = await nativeRequest(changes, {account});
+          statusMessage = "Tablas configuradas: " + result.applied.join(", ");
+        }
+      } catch (error) {
+        statusMessage = error.message;
+      } finally {
+        try {
+          if (account) {
+            const unavailable = await refreshNativeConfig({appendTrace: true, account});
+            statusMessage += unavailable.length
+              ? " Configuración actualizada parcialmente. No se pudieron leer: " + unavailable.join(", ") + "."
+              : " Configuración actualizada.";
+          }
+        } catch (error) {
+          statusMessage += " No se pudo actualizar la configuración: " + error.message;
+        }
+        $("native-status").textContent = statusMessage;
+        $("native-save").disabled = false;
+        $("native-load").disabled = false;
+      }
+    });
     function selectTab(selected) {
       for (const tab of tabs) {
         const active = tab === selected;
@@ -209,10 +628,12 @@
     for (const [index, tab] of tabs.entries()) {
       tab.addEventListener("click", () => selectTab(tab));
       tab.addEventListener("keydown", event => {
+        const available = tabs.filter(item => !item.hidden);
+        const index = available.indexOf(tab);
         const targets = {
-          ArrowLeft: tabs[(index + tabs.length - 1) % tabs.length],
-          ArrowRight: tabs[(index + 1) % tabs.length],
-          Home: tabs[0], End: tabs.at(-1),
+          ArrowLeft: available[(index + available.length - 1) % available.length],
+          ArrowRight: available[(index + 1) % available.length],
+          Home: available[0], End: available.at(-1),
         };
         const next = targets[event.key];
         if (!Object.hasOwn(targets, event.key)) return;

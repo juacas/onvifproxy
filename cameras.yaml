@@ -1,5 +1,6 @@
 cameras:
   nomi:
+    camera_model: imou
     proxy_port: 8801
     ip: "nomi.local"      # IP de tu Tapo C211
     onvif_port: 80

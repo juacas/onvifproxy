@@ -12,6 +12,7 @@ services:
       - ./secrets.yaml:/app/config/secrets.yaml:ro
       - ./onvif_fov_proxy.py:/app/onvif_fov_proxy.py:ro
       - ./calibrate_ptz.py:/app/calibrate_ptz.py:ro
+      - ./dahua_camera.py:/app/dahua_camera.py:ro
       - ./fov_math.py:/app/fov_math.py:ro
       - ./onvif_security.py:/app/onvif_security.py:ro
       - ./calibration.html:/app/calibration.html:ro

@@ -26,6 +26,7 @@ from starlette.concurrency import run_in_threadpool
 
 from fov_math import EstimatedPosition, calculate_fov_move, calculate_sequential_fov_moves
 from onvif_security import WSSE, username_security
+from dahua_camera import register_dahua_routes
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -1497,6 +1498,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     @app.get("/favicon.ico")
     async def favicon():
         return Response(status_code=204)
+
+    register_dahua_routes(app, cfg, check_calibration_origin, calibration_data)
 
     @app.get("/calibration/config")
     async def calibration_config(request: Request, response: Response):
