@@ -235,10 +235,12 @@ context exclude `secrets.yaml`.
 ### Estimated PTZ position
 
 Set `position_reference_preset: pos1` under a camera in `cameras.yaml` to
-track pan and tilt relative to the named preset. Restart the proxy to load the
-setting, then recall the preset through Frigate or through **ONVIF → GotoPreset**
-in the calibration page to establish `(0, 0)`. The proxy matches the configured
-name against `GetPresets` for the active ONVIF profile.
+track pan and tilt relative to the named preset. At startup the proxy uses the
+ONVIF credentials in `secrets.yaml` to discover a PTZ profile, recall the named
+preset and establish `(0, 0)` once the camera reports `IDLE`. If initialization
+fails, the proxy logs the reason and the reference can also be recalled through
+Frigate or **ONVIF → GotoPreset** in the calibration page. The proxy matches the
+configured name against `GetPresets` for the selected ONVIF profile.
 The calibration panel and ONVIF `GetStatus` report the estimate in fractions of
 the full FOV. The proxy integrates the commanded speed and duration using
 `pan_seconds`, `tilt_seconds` and `speed`. Each confirmed recall to the

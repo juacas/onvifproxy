@@ -580,6 +580,62 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(failed.status_code, 502)
                 self.assertIsNone((await client.post("/calibration/status", json=account)).json()["pan"])
 
+    async def test_startup_initializes_reference_after_camera_stops(self):
+        calls = []
+        states = iter(('MOVING', 'IDLE'))
+
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            root = ET.fromstring(content)
+            calls.append((operation, root))
+            if operation == 'GetCapabilities':
+                payload = '<t:Capabilities><tt:Media><tt:XAddr>http://fake-camera/onvif/media</tt:XAddr></tt:Media></t:Capabilities>'
+                namespace = DEVICE
+            elif operation == 'GetProfiles':
+                payload = '<t:Profiles token="p&amp;1"><tt:PTZConfiguration/></t:Profiles>'
+                namespace = MEDIA
+            elif operation == 'GetPresets':
+                payload = '<t:Preset token="ref&amp;1"><tt:Name>Referencia</tt:Name></t:Preset>'
+                namespace = PTZ
+            elif operation == 'GetStatus':
+                payload = f'<t:PTZStatus><tt:MoveStatus><tt:PanTilt>{next(states)}</tt:PanTilt></tt:MoveStatus></t:PTZStatus>'
+                namespace = PTZ
+            else:
+                payload, namespace = '', PTZ
+            return httpx.Response(200, request=httpx.Request(method, url), content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{namespace}" xmlns:tt="{SCHEMA}">'
+                f'<s:Body><t:{operation}Response>{payload}</t:{operation}Response></s:Body></s:Envelope>'
+            ))
+
+        app = proxy.create_camera_app('test', {
+            'ip': 'fake-camera', 'proxy_port': 8211, 'position_reference_preset': 'Referencia',
+        })
+        with patch.object(proxy, 'request_upstream', side_effect=upstream), \
+             patch.object(proxy.asyncio, 'sleep', return_value=None):
+            await app.state.initialize_position_reference('user', 'password')
+            self.assertEqual([operation for operation, _ in calls], [
+                'GetCapabilities', 'GetProfiles', 'GetPresets', 'GotoPreset', 'GetStatus', 'GetStatus',
+            ])
+            self.assertEqual(calls[3][1].findtext(f'.//{{{PTZ}}}ProfileToken'), 'p&1')
+            self.assertEqual(calls[3][1].findtext(f'.//{{{PTZ}}}PresetToken'), 'ref&1')
+            states = iter(('IDLE',))
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy') as client:
+                status = await client.post('/calibration/status', json={'username': 'user', 'password': 'password'})
+            self.assertEqual((status.json()['pan'], status.json()['tilt']), (0.0, 0.0))
+
+    async def test_startup_reference_failure_leaves_position_unknown(self):
+        app = proxy.create_camera_app('test', {
+            'ip': 'fake-camera', 'proxy_port': 8211, 'position_reference_preset': 'Referencia',
+        })
+        with patch.object(proxy, 'request_upstream', side_effect=httpx.ConnectError('offline')), \
+             self.assertLogs('onvif-fov-proxy', level='WARNING') as logs:
+            await app.state.initialize_position_reference('user', 'password')
+        self.assertIn('No se pudo inicializar el preset Referencia', '\n'.join(logs.output))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='http://proxy') as client:
+            with patch.object(proxy.httpx, 'AsyncClient', self.fake):
+                response = await client.post('/calibration/status', json={'username': 'user', 'password': 'password'})
+        self.assertIsNone(response.json()['pan'])
+
     async def test_absolute_estimate_recalls_reference_before_first_move(self):
         calls = []
         can_recall = False

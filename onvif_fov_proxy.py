@@ -1309,6 +1309,32 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             exchanges=exchanges,
         )
 
+    async def initialize_position_reference(username, password):
+        if estimate is None:
+            return
+        if not isinstance(username, str) or not username or not isinstance(password, str) or not password:
+            logger.warning("[%s] No se pudo inicializar el preset %s: faltan credenciales ONVIF.", cam_name, reference_preset)
+            return
+        try:
+            async with move_lock:
+                movement_interrupted.clear()
+                async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                    profiles = await camera_profiles(client, {"username": username, "password": password})
+                    token = next((profile.get("token") for profile in profiles.findall(f"{{{MEDIA_NS}}}Profiles")
+                                  if profile.get("token") and profile.find(f"{{{SCHEMA_NS}}}PTZConfiguration") is not None), None)
+                    if token is None:
+                        raise LimitError("La cámara no anunció ningún perfil ONVIF con PTZ.")
+                    security = lambda: ET.tostring(username_security(username, password), encoding="unicode")
+                    await establish_position_reference(client, calibration_ptz_path(), {}, "", escape(token),
+                                                       SOAP_NS, security, None)
+            logger.info("[%s] Posición PTZ inicializada en el preset %s.", cam_name, reference_preset)
+        except (HTTPException, LimitError, httpx.HTTPError, ET.ParseError) as exc:
+            estimate.invalidate()
+            reason = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            logger.warning("[%s] No se pudo inicializar el preset %s: %s", cam_name, reference_preset, reason)
+
+    app.state.initialize_position_reference = initialize_position_reference
+
     @app.post("/calibration/profiles")
     async def calibration_profiles(request: Request):
         data = await calibration_data(request)
@@ -2281,6 +2307,13 @@ async def main():
         apps[name] = app
         config = uvicorn.Config(app, host="0.0.0.0", port=port, log_level=LOG_LEVEL.lower())
         servers.append(uvicorn.Server(config).serve())
+
+    await asyncio.gather(*(
+        app.state.initialize_position_reference(
+            (camera_secrets.get(name) or {}).get("onvif_user", "admin"), passwords.get(name),
+        )
+        for name, app in apps.items() if cameras[name].get("position_reference_preset")
+    ))
 
     mqtt_task = None
     if mqtt_config:
