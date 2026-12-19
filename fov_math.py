@@ -51,8 +51,8 @@ def calculate_sequential_fov_moves(dx: float, dy: float, cfg: dict) -> list[tupl
         return []
     speed = cfg.get("speed", 0.8)
     moves = []
-    if abs(dy) > 0.01:
-        moves.append((0.0, round(speed if dy > 0 else -speed, 3), duration_y))
     if abs(dx) > 0.01:
         moves.append((round(speed if dx > 0 else -speed, 3), 0.0, duration_x))
+    if abs(dy) > 0.01:
+        moves.append((0.0, round(speed if dy > 0 else -speed, 3), duration_y))
     return moves

@@ -357,7 +357,7 @@ example, a pan of `+0.2` FOV with a scale of `-0.3` changes the estimated
 ONVIF pan position by `-0.06`. The available travel toward the relevant
 edge bounds the FOV fraction, then `pan_seconds` or `tilt_seconds` converts
 that fraction to a motor pulse at the calibrated `speed`. Use
-`sequential_axes: true` to execute tilt and pan in sequence for FOV moves.
+`sequential_axes: true` to execute pan and then tilt for FOV moves.
 
 For manual pulses, the direction and signed scale determine which edge
 applies. The proxy estimates the time to that edge at the calibrated motor
@@ -531,7 +531,7 @@ cameras:
     speed: 0.8                   # Motor speed multiplier (0.1-1.0)
     
     # Movement Behavior
-    sequential_axes: false       # true = tilt then pan
+    sequential_axes: false       # true = pan then tilt
     # position_reference_preset: pos1  # Optional for unreliable native positions
     
     # Optional: Web Calibration Interface
@@ -684,8 +684,7 @@ to the `admin` username. An `onvif_user` entry under that camera in
 publishes Home Assistant MQTT discovery buttons and switches for the supported
 white-light and speaker controls. Switch state records the last command accepted
 by the camera. It starts unknown and may differ from the physical output, since
-some cameras do not report output status or switch outputs off automatically. It refreshes camera availability and republishes discovery
-after reconnecting. The buttons send local DVRIP commands. A successful response
+some cameras do not report output status or switch outputs off automatically. It republishes discovery, availability and the last known command states every minute and after reconnecting. The buttons send local DVRIP commands. A successful response
 confirms that the camera accepted the command, and the physical output may need
 separate verification. FullcolorLight uses experimental `Type=3` commands whose
 physical effect depends on the camera.

@@ -48,6 +48,10 @@ class DahuaMQTT:
         self.refresh = asyncio.Event()
         self.online_topic = 'onvif_fov_proxy/availability'
         self.commands = {}
+        self.states = {
+            f'onvif_fov_proxy/{self.camera_key(name)}/{output}/state': 'unknown'
+            for name in self.cameras for output in ('light', 'fullcolor', 'alarm')
+        }
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id='onvif-fov-proxy', protocol=mqtt.MQTTv311)
         self.client.will_set(self.online_topic, 'offline', qos=1, retain=True)
         if config.get('user'):
@@ -64,7 +68,8 @@ class DahuaMQTT:
             base = f'onvif_fov_proxy/{self.camera_key(name)}'
             client.publish(f'{base}/availability', 'offline', qos=1, retain=True)
             for output in ('light', 'fullcolor', 'alarm'):
-                client.publish(f'{base}/{output}/state', 'unknown', qos=1, retain=True)
+                topic = f'{base}/{output}/state'
+                client.publish(topic, self.states[topic], qos=1, retain=True)
         client.publish(self.online_topic, 'online', qos=1, retain=True)
         self.loop.call_soon_threadsafe(self.refresh.set)
 
@@ -93,6 +98,7 @@ class DahuaMQTT:
     async def execute(self, name, action, state_topic, state):
         try:
             await self.request(name, '/calibration/native/operation', {'operation': action})
+            self.states[state_topic] = state
             self.client.publish(state_topic, state, qos=1, retain=True)
         except (httpx.HTTPError, ValueError, OSError):
             logger.warning('[%s] MQTT: la operación %s falló', name, action)
@@ -159,6 +165,8 @@ class DahuaMQTT:
         self.client.publish(availability, 'online', qos=1, retain=True)
 
     async def poll(self):
+        if self.client.is_connected():
+            self.client.publish(self.online_topic, 'online', qos=1, retain=True)
         for name in self.cameras:
             try:
                 result = await self.request(name, '/calibration/native/rpc', {
@@ -175,6 +183,8 @@ class DahuaMQTT:
             except (httpx.HTTPError, ValueError, KeyError, IndexError, OSError):
                 self.client.publish(f'onvif_fov_proxy/{self.camera_key(name)}/availability', 'offline', qos=1, retain=True)
                 logger.warning('[%s] MQTT: no se pudieron consultar las capacidades', name)
+        for topic, state in self.states.copy().items():
+            self.client.publish(topic, state, qos=1, retain=True)
 
     async def run(self):
         self.client.connect_async(self.config['host'], self.config.get('port', 1883), keepalive=60)

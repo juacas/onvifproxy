@@ -71,10 +71,10 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             "ContinuousMove", "Stop", "ContinuousMove", "Stop",
         ])
         self.assertEqual(requests[0][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
-                         {"x": "0.0", "y": "-0.8"})
-        self.assertEqual(requests[2][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
                          {"x": "-0.8", "y": "0.0"})
-        self.assertEqual(delays, [0.45, 0.13])
+        self.assertEqual(requests[2][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
+                         {"x": "0.0", "y": "-0.8"})
+        self.assertEqual(delays, [0.13, 0.45])
 
     async def test_default_diagonal_preserved(self):
         response, requests, delays = await self.perform_move(False)
@@ -228,10 +228,10 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             RELATIVE_MOVE, [(0, -0.8)], limits=bounds, bodies=bodies, durations=durations)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop"])
-        self.assertAlmostEqual(durations[0], 0.2 * 0.9)
-        self.assertAlmostEqual(durations[1], 0.021084 * 1.6)
-        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
-        self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
+        self.assertAlmostEqual(durations[0], 0.021084 * 1.6)
+        self.assertAlmostEqual(durations[1], 0.2 * 0.9)
+        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
+        self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
 
     async def test_limited_move_uses_configured_times_and_speed(self):
         bodies, durations = [], []
@@ -240,10 +240,10 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             motion_config={"pan_seconds": 1.7, "tilt_seconds": 1.7, "speed": 0.8})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop"])
-        self.assertAlmostEqual(durations[0], 0.85)
-        self.assertAlmostEqual(durations[1], 0.17)
-        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
-        self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
+        self.assertAlmostEqual(durations[0], 0.17)
+        self.assertAlmostEqual(durations[1], 0.85)
+        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
+        self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
 
     async def test_fov_conversion_and_per_axis_saturation(self):
         bodies, durations = [], []
@@ -267,10 +267,10 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             scale={"pan_units_per_fov": 2.0, "tilt_units_per_fov": 0.8})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop"])
-        self.assertAlmostEqual(durations[0], 0.0625 * 0.9)
-        self.assertAlmostEqual(durations[1], 0.05 * 1.6)
-        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").get("y"), "0.8")
-        self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").get("x"), "0.8")
+        self.assertAlmostEqual(durations[0], 0.05 * 1.6)
+        self.assertAlmostEqual(durations[1], 0.0625 * 0.9)
+        self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").get("x"), "0.8")
+        self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").get("y"), "0.8")
 
     async def test_reversed_position_direction_clamps_towards_lower_bound(self):
         body = RELATIVE_MOVE.replace('x="-0.1" y="-0.5"', 'x="0.5" y="0"')

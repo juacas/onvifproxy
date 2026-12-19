@@ -111,7 +111,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(root.find(f".//{{{PTZ}}}ProfileToken").text, "p&1")
         self.assertEqual(root.find(f".//{{{WSSE}}}Username").text, "cam-user")
         self.assertNotIn("cam-secret", ET.tostring(root, encoding="unicode"))
-        self.assertEqual(root.find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
+        self.assertEqual(root.find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
         commands = [call for call in self.calls if call[0] != "snapshot"]
         nonces = [body.findtext(f".//{{{WSSE}}}Nonce") for _, body in commands]
         self.assertNotIn(None, nonces)
@@ -415,11 +415,11 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             "snapshot", "ContinuousMove", "Stop", "ContinuousMove", "Stop", "snapshot",
         ])
         self.assertEqual(self.calls[1][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
-                         {"x": "0.0", "y": "-0.8"})
-        self.assertEqual(self.calls[3][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
                          {"x": "-0.8", "y": "0.0"})
-        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 0.486)
-        self.assertAlmostEqual(sleep.call_args_list[1].args[0], 1.196)
+        self.assertEqual(self.calls[3][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
+                         {"x": "0.0", "y": "-0.8"})
+        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 1.196)
+        self.assertAlmostEqual(sleep.call_args_list[1].args[0], 0.486)
 
     async def test_read_camera_position(self):
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
