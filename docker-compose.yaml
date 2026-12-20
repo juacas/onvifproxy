@@ -1,7 +1,7 @@
 services:
-  onvif-fov-proxy:
+  onvifproxy:
     build: .
-    container_name: onvif-fov-proxy
+    container_name: onvifproxy
     restart: unless-stopped
     ports:
       - 8801:8801
