@@ -1,0 +1,17 @@
+services:
+  onvif-fov-proxy:
+    build: .
+    container_name: onvif-fov-proxy
+    restart: unless-stopped
+    ports:
+      - 8801:8801
+      - 8211:8211
+      - 8210:8210
+    volumes:
+      - ./cameras.yaml:/opt/onvifproxy/config/cameras.yaml
+      - ./secrets.yaml:/opt/onvifproxy/config/secrets.yaml:ro
+      - ./app:/opt/onvifproxy/app:ro
+    environment:
+      - CONFIG_PATH=/opt/onvifproxy/config/cameras.yaml
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - TZ=Europe/Madrid

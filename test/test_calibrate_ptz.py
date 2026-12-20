@@ -12,8 +12,8 @@ import urllib.error
 import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
-import calibrate_ptz as cli
-from fov_math import calculate_fov_move
+import app.calibrate_ptz as cli
+from app.fov_math import calculate_fov_move
 
 
 class FakeResponse:
@@ -163,7 +163,7 @@ class CalibrationTests(unittest.TestCase):
                 config.write("cameras:\n  test:\n    pan_seconds: 1.3\n    tilt_seconds: 0.9\n    speed: 0.8\n")
                 config.flush()
                 result = subprocess.run(
-                    [sys.executable, "calibrate_ptz.py",
+                    [sys.executable, "-m", "app.calibrate_ptz",
                      "--url", f"http://127.0.0.1:{server.server_port}/onvif/service",
                      "--user", "user", "fov", "--camera", "test", "--config", config.name,
                      "--x", "-0.02550954756069368", "--y", "-0.9747241047189901", "--yes"],

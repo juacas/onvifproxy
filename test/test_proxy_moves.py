@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import httpx
 
-import onvif_fov_proxy as proxy
+import app.onvif_fov_proxy as proxy
 
 
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
