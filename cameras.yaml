@@ -5,7 +5,7 @@ cameras:
     ip: "nomi.local"      # IP de tu Tapo C211
     onvif_port: 80
     ptz_path: /onvif/ptz_service
-    pan_seconds: 1.6          # Segundos para recorrer 1 FOV horizontal completo
+    pan_seconds: 1.5          # Segundos para recorrer 1 FOV horizontal completo
     tilt_seconds: 1.6         # Segundos para recorrer 1 FOV vertical completo
     speed: 1                # Velocidad del motor (0.1 a 1.0)
     sequential_axes: true    # La nomi no ejecuta pan y tilt simultáneamente
