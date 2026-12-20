@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
-from onvif_fov_proxy import create_camera_app
+from app.onvif_fov_proxy import create_camera_app
 
 
 class FakeCamera:
@@ -34,7 +34,7 @@ class NativeConfigTests(unittest.TestCase):
                 'value': [{'Enable': False, 'Sensitivity': 'High'}],
             }},
         }
-        with patch('dahua_camera.DVRIP', FakeCamera):
+        with patch('app.dahua_camera.DVRIP', FakeCamera):
             with TestClient(create_camera_app('cam', config)) as client:
                 FakeCamera.apply_writes = False
                 response = client.post('/calibration/native/config', json=payload)
@@ -68,7 +68,7 @@ class NativeLightTests(unittest.TestCase):
                 pass
 
         config = {'camera_model': 'imou', 'ip': 'camera', 'proxy_port': 8000}
-        with patch('dahua_camera.DVRIP', LightCamera):
+        with patch('app.dahua_camera.DVRIP', LightCamera):
             with TestClient(create_camera_app('cam', config)) as client:
                 for operation, io in [('light_on', 1), ('light_off', 2)]:
                     response = client.post('/calibration/native/operation', json={
@@ -103,7 +103,7 @@ class HumanDetectionTests(unittest.TestCase):
                 pass
 
         config = {'camera_model': 'imou', 'ip': 'camera', 'proxy_port': 8000}
-        with patch('dahua_camera.DVRIP', DetectionCamera):
+        with patch('app.dahua_camera.DVRIP', DetectionCamera):
             with TestClient(create_camera_app('cam', config)) as client:
                 for operation in ('human_on', 'human_off'):
                     response = client.post('/calibration/native/operation', json={
@@ -140,7 +140,7 @@ class FullcolorLightTests(unittest.TestCase):
                 pass
 
         config = {'camera_model': 'imou', 'ip': 'camera', 'proxy_port': 8000}
-        with patch('dahua_camera.DVRIP', Camera):
+        with patch('app.dahua_camera.DVRIP', Camera):
             with TestClient(create_camera_app('cam', config)) as client:
                 for operation, io in [('fullcolor_on', 1), ('fullcolor_off', 2)]:
                     response = client.post('/calibration/native/operation', json={

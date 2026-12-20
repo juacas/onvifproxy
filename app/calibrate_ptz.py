@@ -14,7 +14,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from onvif_security import BASE64_ENCODING, TOKEN_PROFILE, WSSE, WSU, username_security
+from app.onvif_security import BASE64_ENCODING, TOKEN_PROFILE, WSSE, WSU, username_security
 
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
 PTZ = "http://www.onvif.org/ver20/ptz/wsdl"
@@ -245,7 +245,7 @@ def main():
     bounded(args.x, -1, 1, "--x")
     bounded(args.y, -1, 1, "--y")
     if args.command == "fov":
-        from fov_math import calculate_fov_move, calculate_sequential_fov_moves
+        from app.fov_math import calculate_fov_move, calculate_sequential_fov_moves
         try:
             import yaml
         except ImportError as exc:

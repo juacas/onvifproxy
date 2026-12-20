@@ -1,4 +1,4 @@
-![ONVIF Proxy Logo](./logo.png)
+<img src="./logo.png" alt="ONVIF Proxy Logo" width="300px">
 
 # ONVIF Proxy for Cameras with Limited PTZ Support
 
@@ -21,6 +21,30 @@ Frigate uses for autotracking.
 Cameras that handle a single axis at a time can run pan and tilt sequentially.
 The proxy also normalizes the order of PTZ fields in ONVIF profile and
 configuration responses so Frigate can read the advertised capabilities.
+
+## Camera compatibility
+
+The table lists models mentioned by this project and camera families supported by
+its configuration. It describes proxy features, not a guarantee that every
+hardware revision or firmware has been tested. [TP-Link lists ONVIF support for
+the C210 and C211](https://www.tp-link.com/us/support/faq/2680/).
+
+| Manufacturer | Model | Features added for Frigate | Features added for Home Assistant |
+| --- | --- | --- | --- |
+| TP-Link Tapo | C210 / C211 | Emulated relative FOV pan/tilt for click-to-center and autotracking; optional sequential axes, estimated movement status and PTZ limits. | No model-specific MQTT discovery or entities provided by the proxy. |
+| IMOU | Ranger 2 and other ONVIF-capable PTZ models | Emulated relative FOV pan/tilt for click-to-center and autotracking; optional sequential axes, estimated movement status and PTZ limits. | With `camera_model: imou`, MQTT discovery can expose buttons and switches for white light, full-color light and speaker/alarm controls when advertised by the camera. |
+| Dahua | ONVIF-capable PTZ models | Emulated relative FOV pan/tilt for click-to-center and autotracking; optional sequential axes, estimated movement status and PTZ limits. | With `camera_model: dahua`, MQTT discovery can expose buttons and switches for white light, full-color light and speaker/alarm controls when advertised by the camera. |
+| Other manufacturers | ONVIF-capable PTZ models | The same generic FOV emulation, sequential axes, estimated movement status and optional PTZ limits may work. Model-specific compatibility is unverified. | No model-specific MQTT discovery or entities provided by the proxy. |
+
+FOV emulation requires working ONVIF `ContinuousMove` and `Stop` commands and
+camera-specific calibration. Autotracking also depends on Frigate's setup and a
+usable `MoveStatus`; the proxy estimates missing or unknown status as described
+[below](#movestatus-in-frigate). PTZ limits depend on suitable position data or
+a configured reference preset. See [Home Assistant MQTT discovery](#home-assistant-mqtt-discovery)
+for broker and camera credential requirements. MQTT controls require compatible
+DVRIP capabilities; full-color light commands are experimental, and switch
+states reflect the last accepted command rather than a verified physical state.
+The project does not establish hardware or firmware test results for every row.
 
 ## 🏗️ Architecture
 
@@ -65,6 +89,15 @@ is already open in a container, select **Dev Containers: Rebuild Container** to
 apply image changes.
 Use the **ONVIFProxy: ejecutar onvif_fov_proxy.py** launch configuration to run
 or debug the proxy. The container forwards ports 8210 and 8211.
+
+## Project structure
+
+Application code and the calibration page live in `app/`; automated tests live
+in `test/`. Run the tests from the repository root with:
+
+```bash
+python -m unittest discover
+```
 
 ## 🔗 Integration with Frigate
 
@@ -128,7 +161,7 @@ python -m pip install -r requirements.txt
 # Edit cameras.yaml with your camera details
 
 # Run the proxy
-python onvif_fov_proxy.py
+python -m app.onvif_fov_proxy
 ```
 
 If Python reports `ModuleNotFoundError` for a declared package such as `httpx`,
@@ -421,7 +454,7 @@ rest, during a short controlled move, and after the camera stops. The command
 prompts for the camera account password.
 
 ```bash
-python3 calibrate_ptz.py \
+python3 -m app.calibrate_ptz \
   --url http://c210.local:2020/onvif/service \
   --user camera_user --profile profile_1 status
 ```
@@ -431,7 +464,7 @@ python3 calibrate_ptz.py \
 ### Probe Camera Capabilities
 
 ```bash
-python3 calibrate_ptz.py \
+python3 -m app.calibrate_ptz \
   --url http://192.168.1.100:2020/onvif/service \
   --user camera_user \
   probe
@@ -441,19 +474,19 @@ python3 calibrate_ptz.py \
 
 ```bash
 # Pan only
-python3 calibrate_ptz.py \
+python3 -m app.calibrate_ptz \
   --url http://192.168.1.100:2020/onvif/service \
   --user camera_user \
   move --x -0.8 --y 0 --seconds 0.5
 
 # Tilt only
-python3 calibrate_ptz.py \
+python3 -m app.calibrate_ptz \
   --url http://192.168.1.100:2020/onvif/service \
   --user camera_user \
   move --x 0 --y -0.8 --seconds 0.5
 
 # Diagonal movement
-python3 calibrate_ptz.py \
+python3 -m app.calibrate_ptz \
   --url http://192.168.1.100:2020/onvif/service \
   --user camera_user \
   move --x -0.8 --y -0.8 --seconds 0.88
@@ -462,7 +495,7 @@ python3 calibrate_ptz.py \
 ### FOV Verification
 
 ```bash
-python3 calibrate_ptz.py \
+python3 -m app.calibrate_ptz \
   --url http://192.168.1.100:2020/onvif/service \
   --user camera_user \
   fov --camera c210 --x -0.03 --y -0.97
@@ -471,7 +504,7 @@ python3 calibrate_ptz.py \
 ### Inside Docker
 
 ```bash
-docker compose exec -it onvif-fov-proxy python /app/calibrate_ptz.py \
+docker compose exec -it onvif-fov-proxy python -m app.calibrate_ptz \
   --url http://c210.local:2020/onvif/service \
   --user camera_user \
   probe
@@ -485,22 +518,22 @@ graph TB
     FrigateAPI["Frigate PTZ API"]
     Proxy["📡 ONVIF Proxy<br/>PTZ Emulator"]
     Camera["📹 ONVIF PTZ Camera"]
-    
+
     Frigate -->|Autotrack Event| FrigateAPI
     FrigateAPI -->|ONVIF Commands<br/>ContinuousMove, RelativeMove| Proxy
-    
+
     Proxy -->|Calibrated Commands| Camera
     Camera -->|GetStatus, Capabilities| Proxy
     Proxy -->|Status Response| FrigateAPI
-    
+
     WebUI["🌐 Web Calibration UI<br/>Live Video & Control"]
     WebUI -->|Configure Motor Speeds| Proxy
     WebUI -->|GetStatus Queries| Camera
     Go2RTC -->|WebRTC| WebUI
-    
+
     Config["⚙️ cameras.yaml<br/>Pan/Tilt Calibration"]
     Config -->|Motor Parameters| Proxy
-    
+
     style Frigate fill:#FF6B35
     style Proxy fill:#0066CC
     style Camera fill:#FF9900
@@ -526,16 +559,16 @@ cameras:
     proxy_port: 8210              # Port for this camera's ONVIF endpoint
     ip: "192.168.1.100"          # Camera IP address
     onvif_port: 2020             # Use the ONVIF port for this camera
-    
+
     # Calibration Parameters (critical for autotracking accuracy)
     pan_seconds: 1.7             # Seconds to pan full field of view
     tilt_seconds: 1.7            # Seconds to tilt full field of view
     speed: 0.8                   # Motor speed multiplier (0.1-1.0)
-    
+
     # Movement Behavior
     sequential_axes: false       # true = pan then tilt
     # position_reference_preset: pos1  # Optional for unreliable native positions
-    
+
     # Optional: Web Calibration Interface
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
     go2rtc_url: "http://frigate.local:1984"  # go2rtc API reachable from the proxy

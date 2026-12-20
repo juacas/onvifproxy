@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from dahua_mqtt import DahuaMQTT
+from app.dahua_mqtt import DahuaMQTT
 
 
 class FakeClient:
@@ -29,7 +29,7 @@ class FakeClient:
 
 class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
     async def test_refreshes_after_one_minute(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {}, {}, {})
             bridge.client.connect_async = Mock()
             bridge.client.loop_start = Mock()
@@ -44,13 +44,13 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(timeout, 60)
                 raise asyncio.CancelledError
 
-            with patch('dahua_mqtt.asyncio.wait_for', side_effect=stop_after_wait):
+            with patch('app.dahua_mqtt.asyncio.wait_for', side_effect=stop_after_wait):
                 with self.assertRaises(asyncio.CancelledError):
                     await bridge.run()
             bridge.poll.assert_awaited_once()
 
     async def test_poll_reannounces_availability_discovery_and_last_state(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {'nomi': {'camera_model': 'imou'}}, {'nomi': object()}, {})
             bridge.publish_camera('nomi', {'SupportControlLight': 1})
             target = bridge.commands[next(topic for topic in bridge.commands if topic.endswith('/light/set'))][b'ON']
@@ -66,7 +66,7 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(any(topic.startswith('homeassistant/switch/') and payload for topic, payload, _ in published))
 
     async def test_reconnect_republishes_remembered_state(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {'nomi': {'camera_model': 'imou'}}, {'nomi': object()}, {})
             bridge.publish_camera('nomi', {'SupportControlLight': 1})
             target = bridge.commands[next(topic for topic in bridge.commands if topic.endswith('/light/set'))][b'ON']
@@ -79,7 +79,7 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bridge.states[target[2]], 'ON')
 
     async def test_publish_supported_buttons_and_remove_unsupported(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {'nomi': {'camera_model': 'imou'}}, {'nomi': object()}, {})
             bridge.publish_camera('nomi', {'SupportControlLight': 1, 'SupportControlSpeaker': 0})
             created = [(topic, json.loads(payload)) for topic, payload, options in bridge.client.published
@@ -98,7 +98,7 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(actions, {'alarm_on', 'alarm_off'})
 
     async def test_fullcolor_capability_has_separate_controls(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {'nomi': {'camera_model': 'imou'}}, {'nomi': object()}, {})
             bridge.publish_camera('nomi', {'SupportControlFullcolorLight': 1})
             switch = next(json.loads(payload) for topic, payload, _ in bridge.client.published
@@ -109,7 +109,7 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(actions[b'OFF'][1], 'fullcolor_off')
 
     async def test_switch_state_changes_only_after_accepted_command(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {'nomi': {'camera_model': 'imou'}}, {'nomi': object()}, {})
             bridge.publish_camera('nomi', {'SupportControlLight': 1})
             switch_topic = next(topic for topic in bridge.commands if topic.endswith('/light/set'))
@@ -123,7 +123,7 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(bridge.client.published), count)
 
     async def test_retained_commands_are_not_executed(self):
-        with patch('dahua_mqtt.mqtt.Client', FakeClient):
+        with patch('app.dahua_mqtt.mqtt.Client', FakeClient):
             bridge = DahuaMQTT({'host': 'broker'}, {'nomi': {'camera_model': 'imou'}}, {'nomi': object()}, {})
             bridge.publish_camera('nomi', {'SupportControlLight': 1})
             topic = next(iter(bridge.commands))
@@ -132,7 +132,7 @@ class MQTTDiscoveryTests(unittest.IsolatedAsyncioTestCase):
                 payload = b'PRESS'
             message = Message()
             message.topic = topic
-            with patch('dahua_mqtt.asyncio.run_coroutine_threadsafe') as run:
+            with patch('app.dahua_mqtt.asyncio.run_coroutine_threadsafe') as run:
                 bridge.on_message(None, None, message)
                 run.assert_not_called()
 

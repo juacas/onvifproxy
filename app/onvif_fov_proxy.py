@@ -24,10 +24,10 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError as RoundTripYAMLError
 from starlette.concurrency import run_in_threadpool
 
-from fov_math import EstimatedPosition, calculate_fov_move, calculate_sequential_fov_moves
-from onvif_security import WSSE, username_security
-from dahua_camera import register_dahua_routes
-from dahua_mqtt import DahuaMQTT, load_mqtt_config
+from app.fov_math import EstimatedPosition, calculate_fov_move, calculate_sequential_fov_moves
+from app.onvif_security import WSSE, username_security
+from app.dahua_camera import register_dahua_routes
+from app.dahua_mqtt import DahuaMQTT, load_mqtt_config
 
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 logging.basicConfig(
@@ -36,9 +36,9 @@ logging.basicConfig(
 )
 logger = logging.getLogger("onvif-fov-proxy")
 
-CONFIG_PATH = os.getenv("CONFIG_PATH", "/app/config/cameras.yaml")
-if CONFIG_PATH == "/app/config/cameras.yaml" and not Path(CONFIG_PATH).exists():
-    CONFIG_PATH = str(Path(__file__).with_name("cameras.yaml"))
+CONFIG_PATH = os.getenv("CONFIG_PATH", "/opt/onvifproxy/config/cameras.yaml")
+if CONFIG_PATH == "/opt/onvifproxy/config/cameras.yaml" and not Path(CONFIG_PATH).exists():
+    CONFIG_PATH = str(Path(__file__).resolve().parent.parent / "cameras.yaml")
 SOAP_NS = "http://www.w3.org/2003/05/soap-envelope"
 SOAP11_NS = "http://schemas.xmlsoap.org/soap/envelope/"
 DEVICE_NS = "http://www.onvif.org/ver10/device/wsdl"

@@ -5,7 +5,7 @@
       "name": "ONVIFProxy: ejecutar onvif_fov_proxy.py",
       "type": "debugpy",
       "request": "launch",
-      "program": "${workspaceFolder}/onvif_fov_proxy.py",
+      "module": "app.onvif_fov_proxy",
       "cwd": "${workspaceFolder}",
       "console": "integratedTerminal",
       "justMyCode": false,
