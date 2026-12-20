@@ -586,6 +586,15 @@ to a LAN IP or a hostname that resolves from the proxy container. The proxy
 resolves names before sending the browser the numeric ICE candidate, preferring
 IPv4 when both address families are available. The resolved IP must be reachable
 from the browser on `go2rtc_webrtc_port` (UDP 8555 by default).
+Alternatively, set `go2rtc_mse_url` per camera to the Frigate MSE WebSocket
+URL, for example `wss://frigate.example/live/mse/api/ws?src=nomi`. The
+calibration page then connects directly from the browser using MSE instead of
+WebRTC. The browser must be able to reach Frigate and meet its authentication
+requirements; an HTTPS calibration page requires `wss://`. MSE does not
+transcode video: H.265 must be supported by the browser and operating system,
+or the go2rtc stream must provide a compatible codec such as H.264. See the
+[Frigate live view documentation](https://docs.frigate.video/configuration/live/).
+
 The browser must support the stream's
 video codec. No camera credentials are required in these settings. The
 calibration interface has no authentication and belongs on a trusted network.

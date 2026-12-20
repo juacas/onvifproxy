@@ -1213,6 +1213,23 @@ cameras:
         self.assertEqual(response.status_code, 204)
         self.assertEqual(self.calls, [])
 
+    async def test_video_configuration_selects_mse_and_validates_url(self):
+        url = "wss://frigate.example/live/mse/api/ws?src=nomi"
+        for configured, expected_status, expected_url in (
+            (None, 200, None), (url, 200, url),
+            ("https://frigate.example/live", 503, None),
+            ("wss://user:password@frigate.example/live", 503, None),
+        ):
+            app = proxy.create_camera_app("test", {"ip": "camera", "go2rtc_mse_url": configured})
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                         base_url="http://proxy:8211") as client:
+                response = await client.get("/calibration/video")
+                self.assertEqual(response.status_code, expected_status)
+                if expected_status == 200:
+                    self.assertEqual(response.json(), {"mse_url": expected_url})
+                rejected = await client.get("/calibration/video", headers={"Origin": "http://other.example"})
+                self.assertEqual(rejected.status_code, 403)
+
     async def test_webrtc_signaling_uses_configured_stream(self):
         app = proxy.create_camera_app("test", {
             "ip": "camera", "go2rtc_url": "http://frigate:1984", "go2rtc_stream": "c210",

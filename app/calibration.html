@@ -998,15 +998,115 @@
       } catch (error) { status(error.message, true); } finally { setBusy(false); }
     });
     let peer = null;
+    let mseSocket = null;
+    let mseObjectURL = null;
     let streamGeneration = 0;
-    async function connectVideo() {
-      const generation = ++streamGeneration;
+    function closeVideo() {
       if (peer) peer.close();
       peer = null;
-      $("current").srcObject = null;
+      if (mseSocket) mseSocket.close();
+      mseSocket = null;
+      const video = $("current");
+      video.srcObject = null;
+      video.removeAttribute("src");
+      video.load();
+      if (mseObjectURL) URL.revokeObjectURL(mseObjectURL);
+      mseObjectURL = null;
+    }
+    function connectMSE(url, generation) {
+      const Media = window.ManagedMediaSource || window.MediaSource;
+      if (!Media) throw new Error("El navegador no admite MSE.");
+      const codecs = ["avc1.640029", "avc1.64002A", "avc1.640033", "hvc1.1.6.L153.B0"]
+        .filter(codec => Media.isTypeSupported(`video/mp4; codecs="${codec}"`));
+      if (!codecs.length) throw new Error("El navegador no admite los códecs de vídeo MSE.");
+      const video = $("current");
+      const media = new Media();
+      const socket = mseSocket = new WebSocket(url);
+      let buffer = null, opened = false, requested = false, pending = [], pendingBytes = 0;
+      const timer = setTimeout(() => fail("tiempo de espera agotado."), 15000);
+      const fail = message => {
+        clearTimeout(timer);
+        if (generation !== streamGeneration) return;
+        $("live-crosshair").hidden = true;
+        $("stream-status").textContent = `No se pudo abrir el vídeo MSE: ${message}`;
+        socket.close();
+      };
+      const sendRequest = () => {
+        if (opened && media.readyState === "open" && !requested) {
+          requested = true;
+          socket.send(JSON.stringify({type: "mse", value: codecs.join(",")}));
+        }
+      };
+      const append = () => {
+        if (!buffer || buffer.updating || media.readyState !== "open") return;
+        try {
+          if (buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) - video.currentTime > 3) {
+            video.currentTime = buffer.buffered.end(buffer.buffered.length - 1) - 0.5;
+          }
+          if (buffer.buffered.length && buffer.buffered.end(buffer.buffered.length - 1) - buffer.buffered.start(0) > 30) {
+            buffer.remove(buffer.buffered.start(0), buffer.buffered.end(buffer.buffered.length - 1) - 15);
+          } else if (pending.length) {
+            const chunk = pending.shift();
+            pendingBytes -= chunk.byteLength;
+            buffer.appendBuffer(chunk);
+          }
+        } catch (error) { fail(error.message); }
+      };
+      socket.binaryType = "arraybuffer";
+      socket.onopen = () => { opened = true; sendRequest(); };
+      socket.onerror = () => fail("comprueba la conexión y la sesión de Frigate.");
+      socket.onclose = () => {
+        clearTimeout(timer);
+        if (generation === streamGeneration && !$("stream-status").textContent.startsWith("No se pudo")) {
+          $("live-crosshair").hidden = true;
+          $("stream-status").textContent = "Vídeo MSE desconectado. Pulsa reconectar.";
+        }
+      };
+      socket.onmessage = event => {
+        if (generation !== streamGeneration) return;
+        try {
+          if (typeof event.data === "string") {
+            const message = JSON.parse(event.data);
+            if (message.type === "error") throw new Error(message.value || "flujo no disponible");
+            if (message.type === "mse" && !buffer) {
+              buffer = media.addSourceBuffer(message.value);
+              clearTimeout(timer);
+              buffer.addEventListener("updateend", append);
+              buffer.addEventListener("error", () => fail("error al decodificar el vídeo."));
+            }
+          } else {
+            if (!buffer) throw new Error("datos recibidos antes de negociar el códec");
+            pendingBytes += event.data.byteLength;
+            if (pendingBytes > 8 * 1024 * 1024) throw new Error("el navegador no procesa el vídeo a tiempo");
+            pending.push(event.data);
+            append();
+          }
+        } catch (error) { fail(error.message); }
+      };
+      media.addEventListener("sourceopen", sendRequest, {once: true});
+      if (window.ManagedMediaSource) {
+        video.disableRemotePlayback = true;
+        video.srcObject = media;
+      } else {
+        mseObjectURL = URL.createObjectURL(media);
+        video.src = mseObjectURL;
+      }
+      video.play().catch(() => {});
+    }
+    async function connectVideo() {
+      const generation = ++streamGeneration;
+      closeVideo();
       $("live-crosshair").hidden = true;
-      $("stream-status").textContent = "Conectando vídeo WebRTC...";
+      $("stream-status").textContent = "Conectando vídeo...";
       try {
+        const settings = await (await check(await fetch("/calibration/video"))).json();
+        if (generation !== streamGeneration) return;
+        if (settings.mse_url) {
+          $("stream-status").textContent = "Conectando vídeo MSE...";
+          connectMSE(settings.mse_url, generation);
+          return;
+        }
+        $("stream-status").textContent = "Conectando vídeo WebRTC...";
         const connection = peer = new RTCPeerConnection({iceServers: []});
         connection.addTransceiver("video", {direction: "recvonly"});
         connection.ontrack = event => {
@@ -1052,11 +1152,11 @@
         $("stream-status").textContent = `No se pudo abrir el vídeo: ${error.message}`;
       }
     }
-    $("current").addEventListener("playing", () => { $("live-crosshair").hidden = false; });
+    $("current").addEventListener("playing", () => { $("live-crosshair").hidden = false; if (mseSocket) $("stream-status").textContent = "Vídeo MSE conectado."; });
     $("refresh").addEventListener("click", () => {
       connectVideo();
     });
-    window.addEventListener("pagehide", () => { ++streamGeneration; if (peer) peer.close(); });
+    window.addEventListener("pagehide", () => { ++streamGeneration; closeVideo(); });
     window.addEventListener("pageshow", event => { if (event.persisted) connectVideo(); });
     connectVideo();
     async function move(x, y, frigateMode = false) {
@@ -1088,7 +1188,8 @@
       } catch (error) { status(error.message, true); } finally { setBusy(false); }
     }
     $("current").addEventListener("click", event => {
-      if (!peer || peer.connectionState !== "connected" || !$("current").videoWidth || $("current").readyState < 2) return;
+      if ((!mseSocket || mseSocket.readyState !== WebSocket.OPEN) && (!peer || peer.connectionState !== "connected")) return;
+      if (!$("current").videoWidth || $("current").readyState < 2) return;
       const rect = $("current").getBoundingClientRect();
       const x = Math.max(-0.5, Math.min(0.5, (event.clientX - rect.left) / rect.width - 0.5));
       const y = Math.max(-0.5, Math.min(0.5, 0.5 - (event.clientY - rect.top) / rect.height));

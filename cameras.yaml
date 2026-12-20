@@ -5,14 +5,15 @@ cameras:
     ip: "nomi.local"      # IP de tu Tapo C211
     onvif_port: 80
     ptz_path: /onvif/ptz_service
-    pan_seconds: 1.5          # Segundos para recorrer 1 FOV horizontal completo
-    tilt_seconds: 1.6         # Segundos para recorrer 1 FOV vertical completo
+    pan_seconds: 2.0          # Segundos para recorrer 1 FOV horizontal completo
+    tilt_seconds: 2.2        # Segundos para recorrer 1 FOV vertical completo
     speed: 1                # Velocidad del motor (0.1 a 1.0)
     sequential_axes: true    # La nomi no ejecuta pan y tilt simultáneamente
     position_reference_preset: pos1
     snapshot_url: "http://frigate.local:5000/api/nomi/latest.jpg"
     go2rtc_url: "http://frigate.local:1984"
     go2rtc_stream: "nomi"
+    go2rtc_mse_url: "wss://camaras.familiadcm.duckdns.org/live/mse/api/ws?src=nomi"
     go2rtc_webrtc_host: "frigate.local"
     go2rtc_webrtc_port: 8555
     fov_absolute:

@@ -1601,6 +1601,23 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             image, content_type = await get_snapshot(client)
         return Response(image, media_type=content_type, headers={"Cache-Control": "no-store"})
 
+    @app.get("/calibration/video")
+    async def calibration_video(request: Request):
+        check_calibration_origin(request)
+        url = cfg.get("go2rtc_mse_url")
+        if url is None:
+            return {"mse_url": None}
+        try:
+            parsed = urlsplit(url) if isinstance(url, str) else None
+            valid = (parsed and parsed.scheme in ("ws", "wss") and parsed.hostname
+                     and parsed.port != 0 and not parsed.username and not parsed.password
+                     and not parsed.fragment)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise HTTPException(503, "Configura una URL WebSocket MSE válida para esta cámara.")
+        return {"mse_url": url}
+
     @app.post("/calibration/webrtc")
     async def calibration_webrtc(request: Request):
         check_calibration_origin(request)
