@@ -12,30 +12,54 @@
     .panel { background: #1b2937; padding: 1rem; border-radius: .6rem; margin: 1rem 0; }
     .fields { display: flex; flex-wrap: wrap; gap: .8rem; }
     label { display: flex; flex-direction: column; gap: .3rem; flex: 1; min-width: 10rem; }
-    input, button { font: inherit; padding: .55rem; border-radius: .35rem; border: 1px solid #698097; }
-    input { background: #101822; color: white; }
+    label.checkbox-option { flex-direction: row; align-items: flex-start; }
+    input, select, button { font: inherit; padding: .55rem; border-radius: .35rem; border: 1px solid #698097; }
+    input, select { background: #101822; color: white; }
+    .profile-field { display: flex; flex: 1.5; flex-wrap: wrap; align-items: flex-end; gap: .5rem; }
     button { background: #295e84; color: white; cursor: pointer; }
     button:hover { background: #387da9; }
     button:disabled { opacity: .5; cursor: not-allowed; }
-    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 13rem; gap: 1rem; }
-    img { display: block; width: 100%; height: auto; background: #0a1119; border-radius: .35rem; }
+    .layout { display: grid; grid-template-columns: minmax(0, 1fr) 15rem; gap: 1rem; align-items: start; }
+    video { display: block; width: 100%; height: auto; background: #0a1119; border-radius: .35rem; }
     #current { cursor: crosshair; }
     .viewfinder { position: relative; }
     .crosshair { position: absolute; inset: 0; pointer-events: none; }
-    img:not([src]) + .crosshair { display: none; }
     .crosshair::before, .crosshair::after { content: ""; position: absolute; background: rgba(255,255,255,.8); box-shadow: 0 0 2px #000; }
     .crosshair::before { left: 50%; top: 0; bottom: 0; width: 1px; }
     .crosshair::after { top: 50%; left: 0; right: 0; height: 1px; }
     .ptz { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin: 1rem 0; }
     .ptz button { min-height: 3rem; }
-    .compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
-    .compare h3 { margin-bottom: .4rem; }
-    .sample-view { max-width: 760px; }
-    #sample-image { cursor: crosshair; }
-    #sample-list { max-height: 12rem; overflow: auto; }
+    .calibration-block { margin: 1.5rem 0; }
+    .native-operations { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin: .5rem 0; }
+    .native-operations span { min-width: 7rem; }
+    .native-table { margin: 1rem 0; }
+    .native-section > summary { font-size: 1.15rem; font-weight: 600; cursor: pointer; }
+    .native-node { margin: .25rem 0 .25rem .7rem; padding-left: .7rem; border-left: 1px solid #53697c; }
+    .native-node > summary { cursor: pointer; overflow-wrap: anywhere; }
+    .native-row { display: grid; grid-template-columns: minmax(8rem, 1fr) minmax(6rem, .65fr) minmax(10rem, 1.5fr); align-items: center; gap: .6rem; min-width: 0; padding: .25rem 0; }
+    .native-row > * { min-width: 0; overflow-wrap: anywhere; }
+    .native-row input { width: 100%; box-sizing: border-box; padding: .3rem; }
+    .native-row input[type="checkbox"] { width: auto; justify-self: start; }
+    .native-description { color: #b8c8d8; }
+    @media (max-width: 600px) {
+      .native-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+      .native-description { grid-column: 1 / -1; }
+    }
+    .calibration-tabs { display: flex; gap: .4rem; border-bottom: 1px solid #698097; }
+    .calibration-tabs button { border-radius: .35rem .35rem 0 0; border-bottom: 0; background: transparent; }
+    .calibration-tabs button[aria-selected="true"] { background: #295e84; }
+    .onvif-query { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .5rem; }
+    .onvif-query label[hidden] { display: none; }
+    .onvif-exchange h4 { overflow-wrap: anywhere; }
+    .onvif-exchange pre { max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: .8rem; background: #101822; border-radius: .35rem; }
+    .limit-presets { list-style: none; padding: 0; }
+    .limit-presets li + li { margin-top: .75rem; }
+    .limit-presets p { margin: .25rem 0; overflow-wrap: anywhere; }
+    #camera-yaml { box-sizing: border-box; display: block; width: 100%; min-height: 18rem; resize: vertical; padding: .8rem; background: #101822; color: inherit; border: 1px solid #698097; border-radius: .35rem; font: .9rem/1.5 ui-monospace, monospace; }
+    .yaml-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
     #status { white-space: pre-wrap; min-height: 1.5rem; }
     .error { color: #ffb6a8; }
-    @media (max-width: 700px) { .layout, .compare { grid-template-columns: 1fr; } }
+    @media (max-width: 700px) { .layout { grid-template-columns: 1fr; } }
   </style>
 </head>
 <body>
@@ -45,20 +69,191 @@
     <div class="fields">
       <label>Usuario ONVIF <input id="username" autocomplete="username"></label>
       <label>Contraseña ONVIF <input id="password" type="password" autocomplete="off"></label>
-      <label>Perfil ONVIF <input id="profile" value="profile_1"></label>
+      <div class="profile-field">
+        <label>Perfil ONVIF <select id="profile" disabled><option value="">Detecta los perfiles de la cámara</option></select></label>
+        <button id="load-profiles" type="button">Detectar perfiles</button>
+      </div>
     </div>
     <p>Las credenciales permanecen en esta página mientras esté abierta. Usa una conexión segura y una red de confianza.</p>
-    <button id="refresh" type="button">Capturar imagen actual</button>
     <div id="status" role="status" aria-live="polite"></div>
   </section>
   <section class="layout">
     <div class="panel">
-      <h2>Imagen actual</h2>
-      <p>Un clic equivale a un desplazamiento de hasta un FOV por eje.</p>
-      <div class="viewfinder"><img id="current" alt="Imagen actual de la cámara; haz clic para mover"><div class="crosshair" aria-hidden="true"></div></div>
+      <h2>Vídeo en directo</h2>
+      <p>Haz clic en la imagen para mover ese punto hacia el centro, con un desplazamiento de hasta medio FOV por eje.</p>
+      <div class="viewfinder"><video id="current" autoplay muted playsinline aria-label="Vídeo en directo; haz clic para mover"></video><div id="live-crosshair" class="crosshair" aria-hidden="true" hidden></div></div>
+      <p id="stream-status" role="status" aria-live="polite"></p>
+      <button id="refresh" type="button">Reconectar vídeo</button>
+      <section class="calibration-block" aria-label="Calibración">
+        <div class="calibration-tabs" role="tablist" aria-label="Opciones de calibración">
+          <button id="limits-tab" type="button" role="tab" aria-selected="true" aria-controls="limits-panel">Limits</button>
+          <button id="fov-tab" type="button" role="tab" aria-selected="false" aria-controls="fov-panel" tabindex="-1">Calibración FOV</button>
+          <button id="onvif-tab" type="button" role="tab" aria-selected="false" aria-controls="onvif-panel" tabindex="-1">ONVIF</button>
+          <button id="native-tab" type="button" role="tab" aria-selected="false" aria-controls="native-panel" tabindex="-1" hidden>Cámara</button>
+        </div>
+        <div id="limits-panel" role="tabpanel" aria-labelledby="limits-tab">
+          <h3>Límites PTZ</h3>
+          <p>Coloca la cámara en cada extremo y captura su posición. Después guarda ambos límites. Los valores iguales fijan el eje correspondiente.</p>
+          <button id="bottom-left" type="button">BottomLeft</button>
+          <button id="top-right" type="button">TopRight</button>
+          <p id="limit-captures">BottomLeft: — · TopRight: —</p>
+          <button id="save-limits" type="button">Guardar límites</button>
+          <button id="disable-limits" type="button">Desactivar límites</button>
+          <p id="limits-status" role="status" aria-live="polite">Captura BottomLeft y TopRight antes de guardar.</p>
+          <h3>Presets guardados</h3>
+          <p id="saved-limits" role="status">Consultando límites guardados...</p>
+          <ul class="limit-presets" id="limit-presets" hidden>
+            <li>
+              <strong>BottomLeft</strong>
+              <p id="saved-bottom-left"></p>
+              <button type="button" data-limit-preset="bottom_left" aria-describedby="saved-bottom-left">Probar BottomLeft</button>
+            </li>
+            <li>
+              <strong>TopRight</strong>
+              <p id="saved-top-right"></p>
+              <button type="button" data-limit-preset="top_right" aria-describedby="saved-top-right">Probar TopRight</button>
+            </li>
+          </ul>
+          <p id="preset-status" role="status" hidden></p>
+          <p>Con límites, el movimiento FOV requiere medir y guardar las escalas FOV. Hasta entonces se rechaza; el formulario AbsoluteMove sigue disponible.</p>
+          <p>Los límites son estimados: el retraso de Stop, la inercia o una escala incorrecta pueden hacer que la cámara los sobrepase.</p>
+          <form id="absolute-form">
+            <p>Destino absoluto (−1 a 1)</p>
+            <label>Pan <input id="absolute-pan" type="number" min="-1" max="1" step="any" required></label>
+            <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
+            <p><button type="submit">Mover a coordenadas</button></p>
+          </form>
+          <p>Con un preset de referencia configurado, el destino se expresa en FOV desde ese preset.</p>
+        </div>
+        <div id="fov-panel" role="tabpanel" aria-labelledby="fov-tab" hidden>
+          <h3>Medición rápida de escalas FOV</h3>
+          <p>Desactiva el autotracking, centra la cámara y elige una dirección libre para cada eje. Cada botón envía un pulso de 0,1 FOV con los tiempos y la velocidad configurados. La escala conserva el signo del cambio de posición respecto al pulso; puede ser negativa según el montaje. Se aceptan espacios de posición ONVIF distintos del genérico.</p>
+          <p class="error"><strong>Los pulsos no aplican los límites PTZ.</strong> Vigila la cámara: un Stop tardío puede provocar un movimiento mayor. Esta estimación no garantiza la contención.</p>
+          <label class="checkbox-option"><input id="ignore-move-status" type="checkbox"> Mi cámara informa mal de MoveStatus; he comprobado que está parada. Se comprobará solo la estabilidad de la posición, que no garantiza que el motor esté detenido.</label>
+          <p><button type="button" data-measure-axis="pan" data-measure-direction="-1">Medir pan −</button>
+            <button type="button" data-measure-axis="pan" data-measure-direction="1">Medir pan +</button></p>
+          <p id="measure-pan">Pan: sin medir.</p>
+          <p><button type="button" data-measure-axis="tilt" data-measure-direction="-1">Medir tilt −</button>
+            <button type="button" data-measure-axis="tilt" data-measure-direction="1">Medir tilt +</button></p>
+          <p id="measure-tilt">Tilt: sin medir.</p>
+          <button id="save-measured-scales" type="button">Guardar escalas medidas</button>
+          <button id="clear-measured-scales" type="button">Borrar medidas</button>
+          <p id="measure-status" role="status" aria-live="polite">Mide ambos ejes antes de guardar.</p>
+          <p id="saved-fov-scales" role="status">Consultando escalas FOV guardadas...</p>
+          <p>Se conserva la mayor medida de cada eje y se aplica un factor orientativo de 1,5. Repite la medición tras cambiar perfil, zoom, tiempos o velocidad.</p>
+        </div>
+        <div id="onvif-panel" role="tabpanel" aria-labelledby="onvif-tab" hidden>
+          <form id="onvif-form" class="onvif-query">
+            <label>Operación ONVIF
+              <select id="onvif-operation">
+                <optgroup label="Dispositivo">
+                  <option>GetServices</option>
+                  <option>GetCapabilities</option>
+                  <option>GetDeviceInformation</option>
+                </optgroup>
+                <optgroup label="Media">
+                  <option>GetProfiles</option>
+                </optgroup>
+                <optgroup label="PTZ">
+                  <option>GetStatus</option>
+                  <option>GetServiceCapabilities</option>
+                  <option>GetNodes</option>
+                  <option>GetPresets</option>
+                  <option data-move="absolute">AbsoluteMove</option>
+                  <option data-move="relative">RelativeMove</option>
+                  <option>GotoPreset</option>
+                </optgroup>
+              </select>
+            </label>
+            <label id="onvif-pan-field" hidden><span>Pan</span>
+              <input id="onvif-pan" type="number" min="-1" max="1" step="any" disabled>
+            </label>
+            <label id="onvif-tilt-field" hidden><span>Tilt</span>
+              <input id="onvif-tilt" type="number" min="-1" max="1" step="any" disabled>
+            </label>
+            <label id="onvif-space-field" hidden>URI del espacio ONVIF (opcional)
+              <input id="onvif-space" type="text" placeholder="Espacio predeterminado del perfil"
+                     maxlength="1024" spellcheck="false" autocapitalize="off" disabled>
+            </label>
+            <label id="onvif-preset-field" hidden>Preset de la cámara
+              <select id="onvif-preset" disabled><option value="">Carga los presets del perfil</option></select>
+            </label>
+            <button id="onvif-load-presets" type="button" hidden>Cargar presets</button>
+            <button id="onvif-submit" type="submit">Ejecutar consulta</button>
+          </form>
+          <p id="onvif-status" role="status" aria-live="polite"></p>
+          <div id="onvif-exchanges"></div>
+        </div>
+        <div id="native-panel" role="tabpanel" aria-labelledby="native-tab" hidden>
+          <h3>Operaciones</h3>
+          <div class="native-operations">
+            <span>Luz blanca</span>
+            <button type="button" data-native-operation="light_on">Encender</button>
+            <button type="button" data-native-operation="light_off">Apagar</button>
+            <button type="button" data-native-operation="light_auto">Automática</button>
+          </div>
+          <div class="native-operations">
+            <span>FullcolorLight (Type=3)</span>
+            <button type="button" data-native-operation="fullcolor_on">Encender</button>
+            <button type="button" data-native-operation="fullcolor_off">Apagar</button>
+          </div>
+          <div class="native-operations">
+            <span>Privacidad</span>
+            <button type="button" data-native-operation="privacy_on">Activar</button>
+            <button type="button" data-native-operation="privacy_off">Desactivar</button>
+          </div>
+          <div class="native-operations">
+            <span>Seguimiento</span>
+            <button type="button" data-native-operation="tracking_on">Activar</button>
+            <button type="button" data-native-operation="tracking_off">Desactivar</button>
+          </div>
+          <div class="native-operations">
+            <span>Detección IA de personas</span>
+            <button type="button" data-native-operation="human_on">Activar</button>
+            <button type="button" data-native-operation="human_off">Desactivar</button>
+          </div>
+          <div class="native-operations">
+            <span>Alarma sonora</span>
+            <button type="button" data-native-operation="alarm_on">Lanzar alarma</button>
+            <button type="button" data-native-operation="alarm_off">Parar alarma</button>
+          </div>
+          <button type="button" data-native-operation="reboot">Reiniciar cámara</button>
+          <p>El modo automático modifica los perfiles de iluminación de la cámara.</p>
+          <h3>Capacidades de control</h3>
+          <button type="button" id="native-caps-load">Consultar capacidades</button>
+          <div id="native-caps"></div>
+          <h3>Métodos RPC anunciados</h3>
+          <div class="native-operations">
+            <button type="button" id="native-methods-load">Consultar métodos</button>
+            <label>Servicio adicional <input id="native-service" type="text" placeholder="Nombre del servicio"></label>
+            <button type="button" id="native-service-load">Consultar servicio</button>
+          </div>
+          <label>Método <select id="native-method"><option value="">Consulta los métodos disponibles</option></select></label>
+          <button type="button" id="native-method-add">Añadir llamada</button>
+          <label for="native-calls">Llamadas RPC en orden</label>
+          <textarea id="native-calls" rows="7" spellcheck="false">[]</textarea>
+          <p>Indica parámetros en JSON. Para utilizar la instancia creada por la llamada anterior, escribe <code>"object": "$last"</code>.</p>
+          <button type="button" id="native-method-run">Ejecutar llamadas</button>
+          <h3>Configuración</h3>
+          <button id="native-load" type="button">Leer configuración</button>
+          <button id="native-save" type="button" disabled>Configurar cámara</button>
+          <p id="native-status" role="status" aria-live="polite"></p>
+          <div id="native-sections"></div>
+          <label for="native-json">JSON intercambiado con la cámara</label>
+          <textarea id="native-json" rows="12" wrap="off" spellcheck="false" readonly></textarea>
+        </div>
+      </section>
+      <h2><label for="camera-yaml">Editar cameras.yaml</label></h2>
+      <textarea id="camera-yaml" rows="18" wrap="off" spellcheck="false" autocapitalize="off" aria-describedby="yaml-status" readonly></textarea>
+      <div class="yaml-actions">
+        <button id="save-yaml" type="button" disabled>Guardar</button>
+        <button id="reload-yaml" type="button">Recargar archivo</button>
+      </div>
+      <p id="yaml-status" role="status">Cargando cameras.yaml...</p>
     </div>
     <div class="panel">
       <h2>Controles PTZ</h2>
+      <label class="checkbox-option"><input id="frigate-mode" type="checkbox"> Modo Frigate</label>
       <label>Paso FOV (mayor que 0.01 y hasta 1) <input id="step" type="number" min="0.011" max="1" step="0.01" value="0.2"></label>
       <div class="ptz">
         <span></span><button type="button" data-x="0" data-y="1" aria-label="Arriba">↑</button><span></span>
@@ -66,52 +261,409 @@
         <button type="button" data-x="1" data-y="0" aria-label="Derecha">→</button>
         <span></span><button type="button" data-x="0" data-y="-1" aria-label="Abajo">↓</button><span></span>
       </div>
-      <p>Cada prueba toma una imagen antes, ejecuta el movimiento FOV y captura otra después.</p>
       <h2>Posición ONVIF</h2>
       <p id="position" aria-live="polite">Pan: — · Tilt: —</p>
+      <p id="camera-move-status" aria-live="polite">Estado comunicado por la cámara: —</p>
       <button id="read-position" type="button">Consultar posición</button>
-      <form id="absolute-form">
-        <p>Destino absoluto (−1 a 1)</p>
-        <label>Pan <input id="absolute-pan" type="number" min="-1" max="1" step="any" required></label>
-        <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
-        <p><button type="submit">Mover a coordenadas</button></p>
-      </form>
-      <p>El movimiento absoluto requiere soporte ONVIF AbsoluteMove en la cámara.</p>
     </div>
-  </section>
-  <section class="panel">
-    <h2>Comparación</h2>
-    <div class="compare">
-      <div><h3>Antes</h3><div class="viewfinder"><img id="before" alt="Captura anterior al movimiento"><div class="crosshair" aria-hidden="true"></div></div></div>
-      <div><h3>Después</h3><div class="viewfinder"><img id="after" alt="Captura posterior al movimiento"><div class="crosshair" aria-hidden="true"></div></div></div>
-    </div>
-  </section>
-  <section class="panel">
-    <h2>Calibración óptica</h2>
-    <p>Elige un punto fijo lejano y visible. Cambia la posición de la cámara con los controles, espera a que se detenga y prepara una muestra. Pulsa en ese mismo punto en la imagen de muestra. Repite al menos ocho veces, variando ambos ejes y la zona de la imagen. No cambies el zoom ni actives el autotracking.</p>
-    <p>El ajuste supone una cámara de proyección rectilínea, píxeles cuadrados, ejes perpendiculares y coordenadas ONVIF lineales en ángulo. Usa puntos lejanos para reducir errores de paralaje. Las capturas de Frigate pueden tener retraso: comprueba que la imagen corresponde a la posición actual.</p>
-    <button id="prepare-sample" type="button">Preparar muestra</button>
-    <div class="sample-view viewfinder"><img id="sample-image" alt="Muestra congelada; haz clic en el punto fijo"><div class="crosshair" aria-hidden="true"></div></div>
-    <p id="sample-instructions">Prepara una muestra antes de hacer clic.</p>
-    <ol id="sample-list"></ol>
-    <button id="calculate-optical" type="button">Calcular parámetros ópticos</button>
-    <button id="export-optical" type="button">Descargar muestras y resultado</button>
-    <label>Importar muestras guardadas (JSON) <input id="import-optical" type="file" accept=".json,application/json"></label>
-    <button id="clear-optical" type="button">Borrar muestras</button>
-    <pre id="optical-result" aria-live="polite"></pre>
-    <p>El resultado es una estimación; no modifica automáticamente el movimiento FOV del proxy. Guarda el resultado descargándolo si deseas conservarlo.</p>
   </section>
   <script>
     "use strict";
     const $ = id => document.getElementById(id);
     let busy = false;
+    const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
+    let nativeOriginal = {};
+    const nativeTreeState = new Map();
+    const nativeTableDescriptions = {
+      Network: "Interfaces y parámetros de red de la cámara.", IPv6: "Configuración de conectividad IPv6.",
+      General: "Nombre del dispositivo y opciones generales de acceso.", Language: "Idioma de la cámara.",
+      Locales: "Formato de hora y horario de verano.", NTP: "Sincronización del reloj con servidores NTP.",
+      Web: "Servicio web de la cámara.", Https: "Servicio web cifrado y certificados.", RTSP: "Servicio de vídeo RTSP y puertos RTP.",
+      DVRIP: "Servicio nativo Dahua y sus conexiones.", VSP_ONVIF: "Disponibilidad del servicio ONVIF.", VSP_CGI: "Disponibilidad de la interfaz CGI.", AutoMaintain: "Programación de mantenimiento automático.",
+      VideoColor: "Ajustes de color de la imagen para cada perfil horario.", VideoImageControl: "Orientación y reflejo de la imagen.",
+      VideoInSharpness: "Nitidez de la imagen.", VideoInExposure: "Exposición y ganancia del sensor.", VideoInDenoise: "Reducción de ruido de imagen.",
+      VideoInBacklight: "Compensación de contraluz y rango dinámico.", VideoInWhiteBalance: "Balance de blancos y ganancias de color.",
+      VideoInDayNight: "Cambio entre modos diurno y nocturno.", VideoInOptions: "Opciones y ajustes de la entrada de vídeo anunciados por la cámara.",
+      Lighting: "Control de iluminación de la cámara.", Lighting_V2: "Control de iluminación por tipo de luz.", LightingScheme: "Esquema de iluminación seleccionado.", LightGlobal: "Control general de iluminación.",
+      VideoWidget: "Textos, hora y máscaras superpuestos en el vídeo.", Encode: "Codificación de los flujos de vídeo, audio e instantáneas.",
+      SmartEncode: "Codificación inteligente de los flujos.", Record: "Programación y opciones de grabación.", RecordMode: "Modo de grabación de cada flujo.", SnapMode: "Modo de captura de instantáneas.",
+      RecordStoragePoint: "Destino de grabaciones e instantáneas según su origen.", StorageGlobal: "Opciones generales de almacenamiento.", StorageGroup: "Grupo de almacenamiento, retención y sobrescritura.",
+      AudioInputVolume: "Nivel de entrada del micrófono.", AudioOutputVolume: "Nivel de salida del altavoz.", AudioInDenoise: "Reducción de ruido del audio de entrada.",
+      MotionDetect: "Detección de movimiento, zonas y acciones asociadas.", SmartMotionDetect: "Detección inteligente de objetos y acciones asociadas.",
+      AudioDetect: "Detección de anomalías o cambios de sonido y acciones asociadas.", BlindDetect: "Detección de ocultación de la imagen y acciones asociadas.",
+      UnFocusDetect: "Detección de imagen desenfocada y acciones asociadas.", LeSmartTrack: "Seguimiento automático de objetos detectados.", DeviceAbility: "Funciones que el dispositivo declara disponibles."
+    };
+    const nativeFieldDescriptions = {
+      Enable: "Activa o desactiva esta función en el contexto indicado por la ruta.", enable: "Activa o desactiva esta función en el contexto indicado por la ruta.",
+      ServiceStart: "Activa el servicio.", Mode: "Selecciona el modo de funcionamiento de esta opción.", Name: "Nombre asignado al elemento.", Type: "Tipo o categoría seleccionada.",
+      Address: "Dirección configurada para este elemento.", Port: "Puerto de red utilizado por el servicio.", TCPPort: "Puerto TCP del servicio.", UDPPort: "Puerto UDP del servicio.", Hostname: "Nombre de red del dispositivo.", Domain: "Dominio de red configurado.",
+      DefaultInterface: "Interfaz de red predeterminada.", DHCPEnable: "Activa la asignación automática de red por DHCP.", IPAddress: "Dirección IP configurada.", SubnetMask: "Máscara de la subred.", Gateway: "Puerta de enlace de la red.",
+      PrimaryDNS: "Servidor DNS principal.", SecondaryDNS: "Servidor DNS secundario.", MaxConnections: "Número máximo de conexiones admitidas.",
+      MachineName: "Nombre configurado para la cámara.", LockLoginEnable: "Activa el bloqueo de acceso tras intentos fallidos.", LockLoginTimes: "Número de intentos fallidos para el bloqueo.", LoginFailLockTime: "Tiempo de bloqueo tras fallos de acceso.",
+      TimeZone: "Zona horaria configurada.", TimeZoneDesc: "Descripción de la zona horaria.", UpdatePeriod: "Intervalo de actualización configurado.", TimeFormat: "Formato de presentación de la hora.", DSTEnable: "Activa el horario de verano.", DSTStart: "Inicio del horario de verano.", DSTEnd: "Fin del horario de verano.",
+      Brightness: "Nivel de brillo de la imagen.", Contrast: "Nivel de contraste de la imagen.", Saturation: "Nivel de saturación de color.", Hue: "Ajuste del tono de color.", Gamma: "Corrección gamma de la imagen.", ChromaSuppress: "Supresión de ruido de color.", Style: "Estilo de imagen seleccionado.",
+      Sharpness: "Nivel de nitidez.", Mirror: "Refleja la imagen horizontalmente.", Flip: "Invierte la imagen verticalmente.", Rotate90: "Giro de la imagen en incrementos de 90 grados.",
+      AntiFlicker: "Configuración para reducir el parpadeo de la iluminación.", Compensation: "Compensación de la exposición.", Gain: "Ganancia del sensor.", GainMin: "Límite inferior de ganancia.", GainMax: "Límite superior de ganancia.", AutoGainMax: "Límite de ganancia automática.", SlowShutter: "Permite usar obturación lenta.", WideDynamicRange: "Nivel del rango dinámico amplio.", WideDynamicRangeMode: "Modo del rango dinámico amplio.",
+      Backlight: "Ajuste de compensación de contraluz.", BacklightMode: "Modo de compensación de contraluz.", BacklightRegion: "Región utilizada para compensar el contraluz.", GlareInhibition: "Nivel de reducción de deslumbramiento.",
+      GainRed: "Ganancia del canal rojo para el balance de blancos.", GainGreen: "Ganancia del canal verde para el balance de blancos.", GainBlue: "Ganancia del canal azul para el balance de blancos.", ColorTemperatureLevel: "Nivel de temperatura de color.",
+      Sensitivity: "Sensibilidad de la función indicada por la ruta.", Sensitive: "Sensibilidad de la zona o del control indicado por la ruta.", Threshold: "Umbral de activación de la zona.", Delay: "Retardo configurado para la función.",
+      LightType: "Tipo de iluminación controlada.", Light: "Nivel de iluminación configurado.", PercentOfMaxBrightness: "Intensidad expresada como porcentaje del máximo.", LightingMode: "Modo de iluminación seleccionado.",
+      VideoEnable: "Activa el vídeo en este perfil de codificación.", AudioEnable: "Activa el audio en este perfil de codificación.", Compression: "Códec de compresión seleccionado.", Width: "Anchura de la imagen en píxeles.", Height: "Altura de la imagen en píxeles.", FPS: "Fotogramas por segundo.", BitRate: "Tasa de bits del vídeo.", Bitrate: "Tasa de bits del audio.", GOP: "Intervalo entre imágenes clave en fotogramas.", Quality: "Nivel de calidad configurado.", Profile: "Perfil del códec.", BitRateControl: "Modo de control de tasa de bits.", Frequency: "Frecuencia de muestreo del audio.", Depth: "Profundidad de muestra del audio.",
+      Stream: "Flujo asociado a la grabación.", PreRecord: "Tiempo de grabación previo al evento.", TimeSection: "Intervalo horario configurado.", OverWrite: "Permite sobrescribir grabaciones almacenadas.", FileHoldTime: "Tiempo de conservación de archivos.",
+      ObjectTypes: "Tipos de objetos considerados por la detección.", Human: "Incluye personas en la detección.", Region: "Representación de la región de detección.", Window: "Límites de la ventana de detección.",
+      MotionDetectWindow: "Zona de detección de movimiento.", EventHandler: "Acciones vinculadas al evento.", LightingLink: "Asociación de la iluminación con el evento.", VoiceEnable: "Activa la acción de voz o sonido asociada al evento.",
+      RecordEnable: "Activa la grabación asociada al evento.", SnapshotEnable: "Activa las instantáneas asociadas al evento.", MailEnable: "Activa el correo asociado al evento.", LogEnable: "Registra el evento en el dispositivo.",
+      AnomalyDetect: "Activa la detección de anomalías de audio.", MutationDetect: "Activa la detección de cambios bruscos de audio.", MutationThreold: "Umbral de detección de cambios de audio.",
+      SmartTrack: "Indica si el dispositivo admite seguimiento inteligente.", WhiteLightLink: "Indica si el dispositivo admite asociar la luz blanca a eventos.", WhiteLightFill: "Indica la disponibilidad de luz blanca de relleno.", LocalStore: "Indica la disponibilidad de almacenamiento local.", Led: "Indica la disponibilidad de un indicador luminoso.", AlarmSpeaker: "Indica la disponibilidad de un altavoz de alarma."
+    };
+    function nativeDescription(table, path) {
+      const keys = path.filter(part => !/^\d+$/.test(part));
+      const key = keys.at(-1);
+      if (table === "SmartMotionDetect") {
+        if (key === "Enable" && !keys.includes("EventHandler")) return "Activa o desactiva la detección inteligente en este canal.";
+        if (key === "Sensitivity") return "Sensibilidad de detección. La API documenta Low, Middle y High.";
+        if (key === "Human") return "Incluye personas como objetivo de la detección inteligente.";
+        if (key === "Vehicle") return "Incluye vehículos como objetivo de la detección inteligente.";
+        if (key === "Animal") return "Incluye animales como objetivo cuando la cámara lo admite.";
+        if (key === "SmartTrack") return "Activa el seguimiento inteligente asociado a la detección cuando la cámara lo admite.";
+      }
+      if (key && nativeFieldDescriptions[key]) return nativeFieldDescriptions[key];
+      return `Campo ${path.join(".") || "valor"} de ${table}. No hay una descripción disponible para este parámetro.`;
+    }
+    fetch("/calibration/native/model").then(response => response.json()).then(model => {
+      $("native-tab").hidden = !model.enabled;
+    }).catch(() => {});
+    async function nativeRequest(changes, {appendTrace = false, account = onvifAccount()} = {}) {
+      const previousTrace = appendTrace && $("native-json").value ? JSON.parse($("native-json").value) : [];
+      if (!appendTrace) $("native-json").value = "";
+      const response = await fetch("/calibration/native/config", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...account, ...(changes === undefined ? {} : {changes})})
+      });
+      const result = await response.json();
+      $("native-json").value = JSON.stringify([...previousTrace, ...(result.exchanges || [])], null, 2);
+      if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+      return result;
+    }
+    async function nativeRpc(body) {
+      $("native-json").value = "";
+      const response = await fetch("/calibration/native/rpc", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...onvifAccount(), ...body})
+      });
+      const result = await response.json();
+      $("native-json").value = JSON.stringify(result.exchanges || [], null, 2);
+      if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+      return result;
+    }
+    $("native-caps-load").addEventListener("click", async () => {
+      const button = $("native-caps-load");
+      try {
+        button.disabled = true;
+        $("native-status").textContent = "Consultando capacidades…";
+        const result = await nativeRpc({calls: [{method: "CoaxialControlIO.getCaps", params: {channel: 0}}]});
+        const reply = result.results[0];
+        if (!reply || !reply.result || !reply.params || typeof reply.params.caps !== "object" || !reply.params.caps) {
+          throw new Error("La cámara no devolvió las capacidades de control.");
+        }
+        const caps = reply.params.caps;
+        const controls = {
+          SupportControlLight: {label: "Luz blanca", on: "light_on", off: "light_off"},
+          SupportControlSpeaker: {label: "Alarma sonora", on: "alarm_on", off: "alarm_off"},
+          SupportControlFullcolorLight: {label: "FullcolorLight (Type=3)", on: "fullcolor_on", off: "fullcolor_off"},
+        };
+        $("native-caps").replaceChildren();
+        for (const [name, value] of Object.entries(caps)) {
+          const info = controls[name];
+          const row = document.createElement("div");
+          row.className = "native-operations";
+          const label = document.createElement("span");
+          label.textContent = `${info?.label || name} (${name}): ${JSON.stringify(value)}`;
+          row.append(label);
+          if (info?.on && (value === true || value === 1)) {
+            for (const [text, action] of [["Activar", info.on], ["Desactivar", info.off]]) {
+              const control = document.createElement("button");
+              control.type = "button";
+              control.textContent = text;
+              control.addEventListener("click", () => {
+                document.querySelector(`[data-native-operation="${action}"]`).click();
+              });
+              row.append(control);
+            }
+          } else if (value === true || value === 1) {
+            const status = document.createElement("small");
+            status.textContent = "Control independiente sin identificar";
+            row.append(status);
+          }
+          $("native-caps").append(row);
+        }
+        $("native-status").textContent = "Capacidades consultadas.";
+      } catch (error) {
+        $("native-status").textContent = error.message;
+      } finally {
+        button.disabled = false;
+      }
+    });
+    async function loadNativeMethods(service) {
+      try {
+        $("native-status").textContent = "Consultando métodos…";
+        const result = await nativeRpc(service ? {service} : {});
+        if (!service) $("native-method").replaceChildren(new Option("Selecciona un método", ""));
+        const existing = new Set(Array.from($("native-method").options, option => option.value));
+        for (const methods of Object.values(result.methods)) {
+          for (const method of methods) {
+            if (!existing.has(method)) {
+              $("native-method").add(new Option(method, method));
+              existing.add(method);
+            }
+          }
+        }
+        $("native-status").textContent = `Métodos disponibles: ${existing.size - 1}.`;
+      } catch (error) { $("native-status").textContent = error.message; }
+    }
+    $("native-methods-load").addEventListener("click", () => loadNativeMethods());
+    $("native-service-load").addEventListener("click", () => {
+      const service = $("native-service").value.trim();
+      if (!service) { $("native-status").textContent = "Indica el nombre del servicio."; return; }
+      loadNativeMethods(service);
+    });
+    $("native-method-add").addEventListener("click", () => {
+      try {
+        const method = $("native-method").value;
+        if (!method) throw new Error("Selecciona un método.");
+        const calls = JSON.parse($("native-calls").value);
+        if (!Array.isArray(calls)) throw new Error("Las llamadas deben formar una lista JSON.");
+        calls.push({method, params: null});
+        $("native-calls").value = JSON.stringify(calls, null, 2);
+      } catch (error) { $("native-status").textContent = error.message; }
+    });
+    $("native-method-run").addEventListener("click", async () => {
+      try {
+        const calls = JSON.parse($("native-calls").value);
+        $("native-method-run").disabled = true;
+        $("native-status").textContent = "Ejecutando llamadas…";
+        const result = await nativeRpc({calls});
+        const failed = result.results.find(reply => reply.result === false);
+        $("native-status").textContent = failed ? "La cámara rechazó una llamada. Revisa el JSON." : "Llamadas completadas. Revisa el JSON.";
+      } catch (error) { $("native-status").textContent = error.message; }
+      finally { $("native-method-run").disabled = false; }
+    });
+    for (const button of document.querySelectorAll("[data-native-operation]")) {
+      button.addEventListener("click", async () => {
+        const operation = button.dataset.nativeOperation;
+        if (operation === "reboot" && !window.confirm("¿Reiniciar la cámara?")) return;
+        try {
+          const account = onvifAccount();
+          for (const control of document.querySelectorAll("[data-native-operation]")) control.disabled = true;
+          $("native-status").textContent = "Ejecutando operación…";
+          $("native-json").value = "";
+          const response = await fetch("/calibration/native/operation", {
+            method: "POST", headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({...account, operation})
+          });
+          const result = await response.json();
+          $("native-json").value = JSON.stringify(result.exchanges || [], null, 2);
+          if (!response.ok) throw new Error(result.detail || `HTTP ${response.status}`);
+          if (operation === "reboot") $("native-status").textContent = "Reinicio solicitado.";
+          else if (["alarm_on", "alarm_off", "light_on", "light_off", "fullcolor_on", "fullcolor_off"].includes(operation)) $("native-status").textContent = "La cámara aceptó la orden. El estado físico del dispositivo no se ha podido verificar.";
+          else $("native-status").textContent = "Operación enviada. Si la configuración estaba abierta, vuelve a leerla antes de guardar.";
+        } catch (error) {
+          $("native-status").textContent = error.message;
+        } finally {
+          for (const control of document.querySelectorAll("[data-native-operation]")) control.disabled = false;
+        }
+      });
+    }
+    async function refreshNativeConfig(options = {}) {
+      const result = await nativeRequest(undefined, options);
+      nativeOriginal = {};
+      for (const node of $("native-sections").querySelectorAll("details[data-native-tree-key]")) {
+        nativeTreeState.set(node.dataset.nativeTreeKey, node.open);
+      }
+      $("native-sections").replaceChildren();
+      for (const [section, tables] of Object.entries(result.sections)) {
+        const group = document.createElement("details");
+        group.className = "native-section";
+        group.dataset.nativeTreeKey = JSON.stringify([section]);
+        group.open = nativeTreeState.get(group.dataset.nativeTreeKey) ?? false;
+        const title = document.createElement("summary");
+        title.textContent = section;
+        group.append(title);
+        for (const table of tables) {
+          const item = document.createElement(table.error ? "div" : "details");
+          item.className = "native-table";
+          if (!table.error) {
+            item.dataset.nativeTreeKey = JSON.stringify([section, table.name]);
+            item.open = nativeTreeState.get(item.dataset.nativeTreeKey) ?? false;
+          }
+          const heading = document.createElement(table.error ? "p" : "summary");
+          heading.textContent = table.name + (table.error ? " · No disponible: " + table.error : table.editable ? "" : " · Solo lectura");
+          item.append(heading);
+          const tableDescription = document.createElement("p");
+          tableDescription.textContent = nativeTableDescriptions[table.name] || "Configuración comunicada por la cámara.";
+          item.append(tableDescription);
+          if (!table.error) {
+            const render = (value, path, parent) => {
+              if (value !== null && typeof value === "object") {
+                const node = document.createElement("details");
+                node.className = "native-node";
+                node.dataset.nativeTreeKey = JSON.stringify([section, table.name, ...path]);
+                node.open = nativeTreeState.get(node.dataset.nativeTreeKey) ?? false;
+                const heading = document.createElement("summary");
+                heading.textContent = path.length ? path.at(-1) : table.name;
+                heading.title = path.length ? path.join(".") : table.name;
+                node.append(heading);
+                for (const [key, child] of Object.entries(value)) render(child, [...path, key], node);
+                parent.append(node);
+                return;
+              }
+              const row = document.createElement(table.editable ? "label" : "div");
+              row.className = "native-row";
+              const name = document.createElement("span");
+              name.textContent = path.length ? path.at(-1) : table.name;
+              name.title = path.length ? path.join(".") : table.name;
+              row.append(name);
+              if (table.editable) {
+                const field = document.createElement("input");
+                field.type = typeof value === "boolean" ? "checkbox" : typeof value === "number" ? "number" : "text";
+                if (field.type === "checkbox") field.checked = value;
+                else field.value = value === null ? "null" : String(value);
+                if (field.type === "number") field.step = "any";
+                field.dataset.nativeTable = table.name;
+                field.dataset.nativePath = JSON.stringify(path);
+                field.dataset.nativeType = value === null ? "null" : typeof value;
+                row.append(field);
+              } else {
+                const display = document.createElement("span");
+                display.className = "native-value";
+                display.textContent = value === null ? "null" : String(value);
+                row.append(display);
+              }
+              const description = document.createElement("small");
+              description.textContent = nativeDescription(table.name, path);
+              description.className = "native-description";
+              row.append(description);
+              parent.append(row);
+            };
+            if (table.value !== null && typeof table.value === "object") {
+              for (const [key, child] of Object.entries(table.value)) render(child, [key], item);
+            } else {
+              render(table.value, [], item);
+            }
+            nativeOriginal[table.name] = table.value;
+          }
+          group.append(item);
+        }
+        $("native-sections").append(group);
+      }
+      return Object.values(result.sections).flat().filter(table => table.error).map(table => table.name);
+    }
+    $("native-load").addEventListener("click", async () => {
+      $("native-status").textContent = "Leyendo configuración de la cámara…";
+      $("native-load").disabled = true;
+      $("native-save").disabled = true;
+      try {
+        await refreshNativeConfig();
+        $("native-save").disabled = false;
+        $("native-status").textContent = "Configuración cargada.";
+      } catch (error) { $("native-status").textContent = error.message; }
+      finally { $("native-load").disabled = false; }
+    });
+    $("native-save").addEventListener("click", async () => {
+      let statusMessage;
+      let account;
+      $("native-save").disabled = true;
+      $("native-load").disabled = true;
+      $("native-json").value = "";
+      try {
+        account = onvifAccount();
+        const changes = {};
+        const values = structuredClone(nativeOriginal);
+        for (const field of document.querySelectorAll("input[data-native-table]:not([disabled])")) {
+          const name = field.dataset.nativeTable;
+          const path = JSON.parse(field.dataset.nativePath);
+          let parent = values[name];
+          for (const key of path.slice(0, -1)) parent = parent[key];
+          let value = field.value;
+          if (field.dataset.nativeType === "boolean") value = field.checked;
+          else if (field.dataset.nativeType === "number") {
+            if (value.trim() === "" || !Number.isFinite(Number(value))) throw new Error("Valor numérico inválido en " + name + "." + path.join("."));
+            value = Number(value);
+          } else if (field.dataset.nativeType === "null") value = value === "null" ? null : value;
+          if (path.length) parent[path.at(-1)] = value;
+          else values[name] = value;
+        }
+        for (const [name, value] of Object.entries(values)) {
+          if (JSON.stringify(value) !== JSON.stringify(nativeOriginal[name])) changes[name] = {original: nativeOriginal[name], value};
+        }
+        if (!Object.keys(changes).length) {
+          statusMessage = "No hay cambios.";
+          $("native-json").value = "";
+        } else {
+          $("native-status").textContent = "Enviando cambios…";
+          const result = await nativeRequest(changes, {account});
+          statusMessage = "Tablas configuradas: " + result.applied.join(", ");
+        }
+      } catch (error) {
+        statusMessage = error.message;
+      } finally {
+        try {
+          if (account) {
+            const unavailable = await refreshNativeConfig({appendTrace: true, account});
+            statusMessage += unavailable.length
+              ? " Configuración actualizada parcialmente. No se pudieron leer: " + unavailable.join(", ") + "."
+              : " Configuración actualizada.";
+          }
+        } catch (error) {
+          statusMessage += " No se pudo actualizar la configuración: " + error.message;
+        }
+        $("native-status").textContent = statusMessage;
+        $("native-save").disabled = false;
+        $("native-load").disabled = false;
+      }
+    });
+    function selectTab(selected) {
+      for (const tab of tabs) {
+        const active = tab === selected;
+        tab.setAttribute("aria-selected", String(active));
+        tab.tabIndex = active ? 0 : -1;
+        $(tab.getAttribute("aria-controls")).hidden = !active;
+      }
+    }
+    for (const [index, tab] of tabs.entries()) {
+      tab.addEventListener("click", () => selectTab(tab));
+      tab.addEventListener("keydown", event => {
+        const available = tabs.filter(item => !item.hidden);
+        const index = available.indexOf(tab);
+        const targets = {
+          ArrowLeft: available[(index + available.length - 1) % available.length],
+          ArrowRight: available[(index + 1) % available.length],
+          Home: available[0], End: available.at(-1),
+        };
+        const next = targets[event.key];
+        if (!Object.hasOwn(targets, event.key)) return;
+        event.preventDefault();
+        selectTab(next);
+        next.focus();
+      });
+    }
+    function updatePtzMode() {
+      $("step").disabled = busy || $("frigate-mode").checked;
+    }
+    $("frigate-mode").addEventListener("change", updatePtzMode);
+    updatePtzMode();
     function status(message, error = false) {
       $("status").textContent = message;
       $("status").classList.toggle("error", error);
     }
     function setBusy(value) {
       busy = value;
-      document.querySelectorAll("button").forEach(button => button.disabled = value);
+      document.querySelectorAll('button:not([role="tab"])').forEach(button => button.disabled = value);
+      ["username", "password", "ignore-move-status", "frigate-mode", "onvif-operation"].forEach(id => $(id).disabled = value);
+      $("profile").disabled = value || $("profile").options.length === 1;
+      updatePtzMode();
+      updateYamlSave();
+      updateOnvifForm();
     }
     async function check(response) {
       if (!response.ok) {
@@ -121,30 +673,312 @@
       }
       return response;
     }
+    function onvifAccount() {
+      const username = $("username").value;
+      const password = $("password").value;
+      if (!username || !password) throw new Error("Introduce el usuario y la contraseña ONVIF.");
+      return {username, password};
+    }
     function credentials() {
-      if (!$("username").value || !$("password").value || !$("profile").value) {
-        throw new Error("Introduce usuario, contraseña y perfil ONVIF.");
+      const account = onvifAccount();
+      const profile = $("profile").value;
+      if (!profile) throw new Error("Detecta los perfiles y selecciona un perfil ONVIF con PTZ.");
+      return {...account, profile};
+    }
+    function clearProfiles() {
+      $("profile").replaceChildren(new Option("Detecta los perfiles de la cámara", ""));
+      $("profile").disabled = true;
+      clearOnvifPresets();
+    }
+    for (const id of ["username", "password"]) {
+      $(id).addEventListener("input", clearProfiles);
+      $(id).addEventListener("change", clearProfiles);
+    }
+    $("load-profiles").addEventListener("click", async () => {
+      if (busy) return;
+      const select = $("profile");
+      const previous = select.value;
+      try {
+        const account = onvifAccount();
+        clearProfiles();
+        setBusy(true);
+        status("Detectando perfiles ONVIF...");
+        const response = await check(await fetch("/calibration/profiles", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(account),
+        }));
+        const {profiles} = await response.json();
+        const available = profiles.filter(profile => profile.ptz);
+        for (const {token, name, ptz} of profiles) {
+          const label = name && name !== token ? `${name} (${token})` : token;
+          const option = new Option(ptz ? label : `${label} — sin PTZ`, token);
+          option.disabled = !ptz;
+          select.add(option);
+        }
+        if (!available.length) {
+          if (profiles.length) select.options[0].text = "Sin perfiles PTZ";
+          status(profiles.length ? "La cámara no anuncia perfiles con PTZ." : "La cámara no devolvió perfiles ONVIF.", true);
+          return;
+        }
+        const preferred = available.find(profile => profile.token === previous)
+          || available.find(profile => profile.token === "profile_1") || available[0];
+        select.options[0].disabled = true;
+        select.value = preferred.token;
+        status("Perfiles ONVIF detectados.");
+      } catch (error) {
+        status(error.message, true);
+      } finally {
+        if (select.value !== previous) select.dispatchEvent(new Event("input"));
+        setBusy(false);
       }
-      return {username: $("username").value, password: $("password").value, profile: $("profile").value};
+    });
+    function renderOnvifExchange(exchange) {
+      const section = document.createElement("section");
+      section.className = "onvif-exchange";
+      const title = document.createElement("h4");
+      title.textContent = exchange.operation;
+      const requestTitle = document.createElement("h5");
+      requestTitle.textContent = "Petición";
+      const request = document.createElement("pre");
+      request.tabIndex = 0;
+      request.setAttribute("aria-label", `Petición de ${exchange.operation}`);
+      request.textContent = `POST ${exchange.url}\nContent-Type: ${exchange.request_content_type}\n\n${exchange.request}`;
+      const responseTitle = document.createElement("h5");
+      responseTitle.textContent = exchange.status === null ? "Sin respuesta HTTP" : `Respuesta HTTP ${exchange.status}`;
+      const response = document.createElement("pre");
+      response.tabIndex = 0;
+      response.setAttribute("aria-label", `Respuesta de ${exchange.operation}`);
+      response.textContent = [
+        exchange.response_content_type && `Content-Type: ${exchange.response_content_type}\n`,
+        exchange.response || "Sin cuerpo de respuesta.",
+      ].filter(Boolean).join("\n");
+      section.append(title, requestTitle, request, responseTitle, response);
+      return section;
+    }
+    function updateOnvifForm() {
+      const operations = $("onvif-operation");
+      const move = operations.selectedOptions[0].dataset.move;
+      const isPreset = operations.value === "GotoPreset";
+      const prefix = move === "relative" ? "Desplazamiento" : "Destino";
+      for (const axis of ["pan", "tilt"]) {
+        const field = $(`onvif-${axis}-field`);
+        field.hidden = !move;
+        field.querySelector("span").textContent = `${prefix} ${axis} (−1 a 1)`;
+        $(`onvif-${axis}`).disabled = busy || !move;
+        $(`onvif-${axis}`).required = Boolean(move);
+      }
+      $("onvif-space-field").hidden = !move;
+      $("onvif-space").disabled = busy || !move;
+      $("onvif-preset-field").hidden = $("onvif-load-presets").hidden = !isPreset;
+      $("onvif-preset").disabled = busy || !isPreset;
+      $("onvif-preset").required = isPreset;
+      $("onvif-submit").textContent = isPreset ? "Ir al preset" : move ? "Enviar movimiento" : "Ejecutar consulta";
+    }
+    function clearOnvifPresets() {
+      $("onvif-preset").replaceChildren(new Option("Carga los presets del perfil", ""));
+    }
+    $("profile").addEventListener("input", clearOnvifPresets);
+    $("onvif-operation").addEventListener("change", updateOnvifForm);
+    updateOnvifForm();
+    $("onvif-form").addEventListener("submit", async event => {
+      event.preventDefault();
+      await runOnvifOperation($("onvif-operation").value);
+    });
+    $("onvif-load-presets").addEventListener("click", () => runOnvifOperation("GetPresets"));
+    async function runOnvifOperation(operation) {
+      if (busy) return;
+      const isVectorMove = operation === "AbsoluteMove" || operation === "RelativeMove";
+      const needsProfile = isVectorMove || ["GetStatus", "GetPresets", "GotoPreset"].includes(operation);
+      const output = $("onvif-exchanges");
+      const feedback = $("onvif-status");
+      output.replaceChildren();
+      feedback.classList.remove("error");
+      try {
+        const account = needsProfile ? credentials() : onvifAccount();
+        const payload = {...account, operation};
+        if (isVectorMove) Object.assign(payload, {
+          pan: $("onvif-pan").valueAsNumber,
+          tilt: $("onvif-tilt").valueAsNumber,
+          space: $("onvif-space").value.trim(),
+        });
+        if (operation === "GotoPreset") payload.preset_token = $("onvif-preset").value;
+        if (operation === "GetPresets") clearOnvifPresets();
+        setBusy(true);
+        feedback.textContent = `Enviando ${operation}...`;
+        const response = await check(await fetch("/calibration/onvif", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(payload),
+        }));
+        const result = await response.json();
+        output.replaceChildren(...result.exchanges.map(renderOnvifExchange));
+        if (result.error) throw new Error(result.error);
+        if (operation === "GetPresets") {
+          for (const {token, name} of result.presets) {
+            $("onvif-preset").add(new Option(name && name !== token ? `${name} (${token})` : token, token));
+          }
+          feedback.textContent = result.presets.length ? "Presets ONVIF cargados." : "El perfil no tiene presets ONVIF.";
+        } else {
+          feedback.textContent = "Respuesta ONVIF recibida.";
+        }
+      } catch (error) {
+        feedback.textContent = error.message;
+        feedback.classList.add("error");
+      } finally {
+        setBusy(false);
+      }
+    }
+    function renderPosition(position) {
+      if (position.pan === null || position.tilt === null) {
+        $("position").textContent = `Posición sin referencia. Vuelve al preset ${position.reference_preset}.`;
+      } else {
+        const coordinates = `Pan: ${position.pan.toFixed(4)} · Tilt: ${position.tilt.toFixed(4)}`;
+        $("position").textContent = position.position_estimated
+          ? `${coordinates} FOV (estimado desde ${position.reference_preset})`
+          : coordinates;
+      }
+      const state = position.move_status;
+      const effective = position.effective_move_status;
+      const format = status => `Pan/Tilt ${status.pan_tilt || "no indicado"} · Zoom ${status.zoom || "no indicado"}`;
+      const raw = state ? `Cámara: ${format(state)}` : "";
+      const differs = state && effective && (state.pan_tilt !== effective.pan_tilt || state.zoom !== effective.zoom);
+      $("camera-move-status").textContent = effective
+        ? `Proxy: ${format(effective)}${differs ? ` | ${raw}` : ""}`
+        : raw || "Estado de la cámara no disponible.";
     }
     async function readPosition() {
-      const response = await check(await fetch("/calibration/status", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify(credentials())
-      }));
-      const position = await response.json();
-      $("position").textContent = `Pan: ${position.pan.toFixed(4)} · Tilt: ${position.tilt.toFixed(4)}`;
-      return position;
+      try {
+        const response = await check(await fetch("/calibration/status", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(credentials())
+        }));
+        const position = await response.json();
+        renderPosition(position);
+        return position;
+      } catch (error) {
+        $("camera-move-status").textContent = "Estado comunicado por la cámara: consulta fallida.";
+        throw error;
+      }
     }
     $("read-position").addEventListener("click", async () => {
       if (busy) return;
       setBusy(true);
       try {
         status("Consultando posición ONVIF...");
-        await readPosition();
-        status("Posición recibida de la cámara.");
+        const position = await readPosition();
+        if (position.pan === null) {
+          status(`Vuelve al preset ${position.reference_preset} para establecer el origen.`);
+        } else {
+          status(position.position_estimated ? "Posición estimada." : "Posición recibida de la cámara.");
+        }
       } catch (error) { status(error.message, true); } finally { setBusy(false); }
+    });
+    let bottomLeft = null;
+    let topRight = null;
+    let savedLimitsChanged = false;
+    function limitsStatus(message, error = false) {
+      $("limits-status").textContent = message;
+      $("limits-status").classList.toggle("error", error);
+    }
+    function renderCapturedLimits() {
+      const format = point => point ? `${point.pan.toFixed(4)}, ${point.tilt.toFixed(4)}` : "—";
+      $("limit-captures").textContent = `BottomLeft: ${format(bottomLeft)} · TopRight: ${format(topRight)}`;
+    }
+    function renderSavedLimits({limits, presets}) {
+      $("saved-limits").hidden = Boolean(limits);
+      $("saved-limits").textContent = "Sin límites guardados.";
+      $("limit-presets").hidden = !limits;
+      $("preset-status").hidden = true;
+      if (limits) {
+        const {bottom_left, top_right} = presets;
+        $("saved-bottom-left").textContent = `Pan ${bottom_left.pan} · Tilt ${bottom_left.tilt}`;
+        $("saved-top-right").textContent = `Pan ${top_right.pan} · Tilt ${top_right.tilt}`;
+      }
+    }
+    async function captureLimit(which) {
+      if (busy) return;
+      setBusy(true);
+      try {
+        limitsStatus(`Capturando ${which}...`);
+        const position = await readPosition();
+        if (position.position_estimated) throw new Error("La captura de límites necesita coordenadas absolutas de la cámara.");
+        if (which === "BottomLeft") bottomLeft = position;
+        else topRight = position;
+        renderCapturedLimits();
+        limitsStatus(`${which} capturado. Guarda ambos extremos para aplicarlos.`);
+      } catch (error) { limitsStatus(error.message, true); } finally { setBusy(false); }
+    }
+    $("bottom-left").addEventListener("click", () => captureLimit("BottomLeft"));
+    $("top-right").addEventListener("click", () => captureLimit("TopRight"));
+    $("save-limits").addEventListener("click", async () => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        if (!bottomLeft || !topRight) throw new Error("Captura BottomLeft y TopRight antes de guardar.");
+        const limits = {
+          pan_min: Math.min(bottomLeft.pan, topRight.pan), tilt_min: Math.min(bottomLeft.tilt, topRight.tilt),
+          pan_max: Math.max(bottomLeft.pan, topRight.pan), tilt_max: Math.max(bottomLeft.tilt, topRight.tilt)
+        };
+        limitsStatus("Guardando límites...");
+        const response = await check(await fetch("/calibration/limits", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({...credentials(), limits})
+        }));
+        const saved = await response.json();
+        savedLimitsChanged = true;
+        renderSavedLimits(saved);
+        limitsStatus("Límites guardados y aplicados.");
+      } catch (error) { limitsStatus(error.message, true); } finally { setBusy(false); }
+    });
+    $("disable-limits").addEventListener("click", async () => {
+      if (busy || !confirm("¿Desactivar los límites PTZ guardados para esta cámara?")) return;
+      setBusy(true);
+      try {
+        limitsStatus("Desactivando límites...");
+        const response = await check(await fetch("/calibration/limits/disable", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(credentials())
+        }));
+        const saved = await response.json();
+        savedLimitsChanged = true;
+        renderSavedLimits(saved);
+        limitsStatus("Límites desactivados.");
+      } catch (error) { limitsStatus(error.message, true); } finally { setBusy(false); }
+    });
+    async function refreshSavedLimits(afterSave = false) {
+      try {
+        const response = await check(await fetch("/calibration/limits"));
+        const data = await response.json();
+        if (afterSave || !savedLimitsChanged) renderSavedLimits(data);
+      } catch (error) {
+        if (!savedLimitsChanged) $("saved-limits").textContent = `No se pudieron consultar los límites: ${error.message}`;
+      }
+    }
+    refreshSavedLimits();
+    async function moveAbsolute(target) {
+      const response = await check(await fetch("/calibration/absolute", {
+        method: "POST",
+        headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({...credentials(), ...target})
+      }));
+      return response.json();
+    }
+    function presetStatus(message, error = false) {
+      const element = $("preset-status");
+      element.hidden = false;
+      element.textContent = message;
+      element.classList.toggle("error", error);
+    }
+    document.querySelectorAll("[data-limit-preset]").forEach(button => {
+      button.addEventListener("click", async () => {
+        if (busy) return;
+        setBusy(true);
+        try {
+          presetStatus("Enviando movimiento al preset...");
+          const result = await moveAbsolute({limit_preset: button.dataset.limitPreset});
+          presetStatus(`Destino enviado: Pan ${result.pan} · Tilt ${result.tilt}. La cámara podría seguir moviéndose.`);
+        } catch (error) { presetStatus(error.message, true); } finally { setBusy(false); }
+      });
     });
     $("absolute-form").addEventListener("submit", async event => {
       event.preventDefault();
@@ -157,239 +991,326 @@
           throw new Error("Pan y tilt deben estar entre -1 y 1.");
         }
         status("Enviando movimiento absoluto...");
-        const response = await check(await fetch("/calibration/absolute", {
-          method: "POST",
-          headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({...credentials(), pan, tilt})
-        }));
-        const result = await response.json();
-        status(result.message + " Consulta la posición de nuevo cuando termine.");
+        const result = await moveAbsolute({pan, tilt});
+        const limited = result.limited_axes?.length
+          ? ` Destino limitado en ${result.limited_axes.join(" y ")}: pan ${result.pan}, tilt ${result.tilt}.` : "";
+        status(result.message + limited + " Consulta la posición de nuevo cuando termine.");
       } catch (error) { status(error.message, true); } finally { setBusy(false); }
     });
-    $("refresh").addEventListener("click", async () => {
+    let peer = null;
+    let streamGeneration = 0;
+    async function connectVideo() {
+      const generation = ++streamGeneration;
+      if (peer) peer.close();
+      peer = null;
+      $("current").srcObject = null;
+      $("live-crosshair").hidden = true;
+      $("stream-status").textContent = "Conectando vídeo WebRTC...";
+      try {
+        const connection = peer = new RTCPeerConnection({iceServers: []});
+        connection.addTransceiver("video", {direction: "recvonly"});
+        connection.ontrack = event => {
+          if (generation !== streamGeneration) return;
+          $("current").srcObject = event.streams[0] || new MediaStream([event.track]);
+        };
+        connection.onconnectionstatechange = () => {
+          if (generation !== streamGeneration) return;
+          if (connection.connectionState === "connected") {
+            $("stream-status").textContent = "Vídeo WebRTC conectado.";
+          } else if (["failed", "disconnected", "closed"].includes(connection.connectionState)) {
+            $("live-crosshair").hidden = true;
+            $("stream-status").textContent = "Vídeo desconectado. Comprueba los candidatos WebRTC de Frigate y reconecta.";
+          }
+        };
+        await connection.setLocalDescription(await connection.createOffer());
+        await new Promise((resolve, reject) => {
+          if (connection.iceGatheringState === "complete") return resolve();
+          const timer = setTimeout(() => reject(new Error("Tiempo de espera de ICE agotado.")), 10000);
+          connection.addEventListener("icegatheringstatechange", () => {
+            if (connection.iceGatheringState === "complete") {
+              clearTimeout(timer);
+              resolve();
+            }
+          });
+        });
+        if (generation !== streamGeneration) return;
+        const response = await check(await fetch("/calibration/webrtc", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(connection.localDescription)
+        }));
+        const answer = await response.json();
+        if (generation !== streamGeneration) return;
+        await connection.setRemoteDescription({type: answer.type, sdp: answer.sdp});
+        if (answer.candidate) {
+          await connection.addIceCandidate({
+            candidate: answer.candidate, sdpMid: connection.getTransceivers()[0].mid
+          });
+        }
+      } catch (error) {
+        if (generation !== streamGeneration) return;
+        if (peer) peer.close();
+        $("stream-status").textContent = `No se pudo abrir el vídeo: ${error.message}`;
+      }
+    }
+    $("current").addEventListener("playing", () => { $("live-crosshair").hidden = false; });
+    $("refresh").addEventListener("click", () => {
+      connectVideo();
+    });
+    window.addEventListener("pagehide", () => { ++streamGeneration; if (peer) peer.close(); });
+    window.addEventListener("pageshow", event => { if (event.persisted) connectVideo(); });
+    connectVideo();
+    async function move(x, y, frigateMode = false) {
       if (busy) return;
       setBusy(true);
       try {
-        status("Obteniendo imagen actual...");
-        const response = await check(await fetch("/calibration/snapshot", {cache: "no-store"}));
-        const objectUrl = URL.createObjectURL(await response.blob());
-        if ($("current").src.startsWith("blob:")) URL.revokeObjectURL($("current").src);
-        $("current").src = objectUrl;
-        status("Imagen actualizada.");
-      } catch (error) { status(error.message, true); } finally { setBusy(false); }
-    });
-    async function move(x, y) {
-      if (busy) return;
-      setBusy(true);
-      try {
-        status(`Movimiento FOV: x=${x.toFixed(3)}, y=${y.toFixed(3)}. Capturando antes y después...`);
-        const response = await check(await fetch("/calibration/move", {
+        status(frigateMode ? "Probando ContinuousMove y Stop..." : `Movimiento FOV: x=${x.toFixed(3)}, y=${y.toFixed(3)}.`);
+        const path = frigateMode ? "/calibration/manual-move" : "/calibration/move";
+        const displacement = frigateMode ? {x, y} : {x, y, snapshots: false};
+        const response = await check(await fetch(path, {
           method: "POST",
           headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({...credentials(), x, y})
+          body: JSON.stringify({...credentials(), ...displacement})
         }));
         const result = await response.json();
-        $("before").src = result.before;
-        $("after").src = result.after;
-        if ($("current").src.startsWith("blob:")) URL.revokeObjectURL($("current").src);
-        $("current").src = result.after;
         try {
           await readPosition();
-          status(`Prueba completada: x=${result.x.toFixed(3)}, y=${result.y.toFixed(3)}.`);
+          const limited = result.limited_axes?.length
+            ? ` Movimiento limitado en ${result.limited_axes.join(" y ")}.` : "";
+          const progress = result.may_still_move ? " La cámara puede seguir moviéndose." : "";
+          if (frigateMode) {
+            status(result.moved ? "ContinuousMove y Stop confirmados." : "La prueba terminó sin desplazamiento.");
+          } else {
+            status(`Orden enviada: x=${result.x.toFixed(3)}, y=${result.y.toFixed(3)}.${limited}${progress}`);
+          }
         } catch (error) {
           status(`Movimiento completado, pero no se pudo consultar la posición: ${error.message}`, true);
         }
       } catch (error) { status(error.message, true); } finally { setBusy(false); }
     }
     $("current").addEventListener("click", event => {
-      if (!$("current").getAttribute("src")) return;
+      if (!peer || peer.connectionState !== "connected" || !$("current").videoWidth || $("current").readyState < 2) return;
       const rect = $("current").getBoundingClientRect();
-      const x = Math.max(-1, Math.min(1, 2 * (event.clientX - rect.left) / rect.width - 1));
-      const y = Math.max(-1, Math.min(1, 1 - 2 * (event.clientY - rect.top) / rect.height));
+      const x = Math.max(-0.5, Math.min(0.5, (event.clientX - rect.left) / rect.width - 0.5));
+      const y = Math.max(-0.5, Math.min(0.5, 0.5 - (event.clientY - rect.top) / rect.height));
       move(x, y);
     });
     document.querySelectorAll("[data-x]").forEach(button => button.addEventListener("click", () => {
+      const {x, y} = button.dataset;
+      if ($("frigate-mode").checked) return move(Number(x), Number(y), true);
       const step = Number($("step").value);
       if (!Number.isFinite(step) || step <= 0.01 || step > 1) return status("El paso debe ser mayor que 0.01 y como máximo 1.", true);
-      move(Number(button.dataset.x) * step, Number(button.dataset.y) * step);
+      return move(Number(x) * step, Number(y) * step);
     }));
-    let preparedSample = null;
-    let samples = [];
-    let opticalResult = null;
-    let opticalError = null;
-    function renderSamples() {
-      $("sample-list").replaceChildren();
-      samples.forEach((sample, index) => {
-        const row = document.createElement("li");
-        row.textContent = `Pan ${sample.pan.toFixed(4)} · Tilt ${sample.tilt.toFixed(4)} · imagen (${sample.x.toFixed(3)}, ${sample.y.toFixed(3)}) `;
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.textContent = "Eliminar";
-        remove.addEventListener("click", () => {
-          samples.splice(index, 1);
-          opticalResult = null;
-          opticalError = null;
-          $("optical-result").textContent = "";
-          $("optical-result").classList.remove("error");
-          renderSamples();
-        });
-        row.appendChild(remove);
-        $("sample-list").appendChild(row);
+    const measuredScales = {pan: null, tilt: null};
+    let savedScalesChanged = false;
+    function renderSavedFovScales(scales) {
+      $("saved-fov-scales").textContent = scales
+        ? `Escalas FOV guardadas (unidades ONVIF por FOV) · Pan ${scales.pan_units_per_fov} · Tilt ${scales.tilt_units_per_fov}`
+        : "Sin escalas FOV guardadas para esta cámara.";
+      $("saved-fov-scales").classList.remove("error");
+    }
+    fetch("/calibration/fov-absolute").then(check).then(response => response.json())
+      .then(data => { if (!savedScalesChanged) renderSavedFovScales(data.fov_absolute); })
+      .catch(error => {
+        if (savedScalesChanged) return;
+        const element = $("saved-fov-scales");
+        element.textContent = `No se pudieron consultar las escalas FOV: ${error.message}`;
+        element.classList.add("error");
       });
+    function measureStatus(message, error = false) {
+      $("measure-status").textContent = message;
+      $("measure-status").classList.toggle("error", error);
     }
-    async function snapshotUrl() {
-      const response = await check(await fetch("/calibration/snapshot", {cache: "no-store"}));
-      return URL.createObjectURL(await response.blob());
-    }
-    function positionsMatch(a, b) {
-      return Math.abs(a.pan - b.pan) <= 0.002 && Math.abs(a.tilt - b.tilt) <= 0.002;
-    }
-    $("prepare-sample").addEventListener("click", async () => {
-      if (busy) return;
-      setBusy(true);
-      preparedSample = null;
-      $("sample-instructions").textContent = "Preparando imagen y posición...";
-      try {
-        const beforePosition = await readPosition();
-        const imageUrl = await snapshotUrl();
-        let afterPosition;
-        try {
-          afterPosition = await readPosition();
-          if (!positionsMatch(beforePosition, afterPosition)) {
-            throw new Error("La cámara se movió durante la captura. Espera y prepara otra muestra.");
-          }
-        } catch (error) {
-          URL.revokeObjectURL(imageUrl);
-          throw error;
-        }
-        if ($("sample-image").src.startsWith("blob:")) URL.revokeObjectURL($("sample-image").src);
-        $("sample-image").src = imageUrl;
-        preparedSample = afterPosition;
-        $("sample-instructions").textContent = `Pan ${afterPosition.pan.toFixed(4)} · Tilt ${afterPosition.tilt.toFixed(4)}. Haz clic en el punto fijo.`;
-        status("Muestra preparada. Comprueba que la imagen no tenga retraso.");
-      } catch (error) {
-        $("sample-instructions").textContent = "No se preparó la muestra.";
-        status(error.message, true);
-      } finally { setBusy(false); }
-    });
-    $("sample-image").addEventListener("click", async event => {
-      if (busy || !preparedSample) return;
-      const image = $("sample-image");
-      if (!image.naturalWidth || !image.naturalHeight) return status("La imagen no se ha cargado.", true);
-      const rect = image.getBoundingClientRect();
-      const x = Math.max(-1, Math.min(1, 2 * (event.clientX - rect.left) / rect.width - 1));
-      const y = Math.max(-1, Math.min(1, 1 - 2 * (event.clientY - rect.top) / rect.height));
-      setBusy(true);
-      try {
-        const currentPosition = await readPosition();
-        if (!positionsMatch(preparedSample, currentPosition)) {
-          preparedSample = null;
-          $("sample-instructions").textContent = "La cámara se ha movido. Prepara otra muestra.";
-          throw new Error("La posición ya no coincide con la captura.");
-        }
-        if (samples.some(s => positionsMatch(s, preparedSample))) {
-          throw new Error("Ya existe una muestra de esta posición. Mueve la cámara antes de continuar.");
-        }
-        samples.push({...preparedSample, x, y, aspect: image.naturalWidth / image.naturalHeight});
-        preparedSample = null;
-        opticalResult = null;
-        opticalError = null;
-        $("optical-result").textContent = "";
-        $("optical-result").classList.remove("error");
-        renderSamples();
-        $("sample-instructions").textContent = "Muestra registrada. Cambia la posición y prepara otra.";
-        status(`Muestra ${samples.length} registrada; no se ha enviado ningún movimiento.`);
-      } catch (error) { status(error.message, true); } finally { setBusy(false); }
-    });
-    $("calculate-optical").addEventListener("click", async () => {
-      if (busy) return;
-      setBusy(true);
-      try {
-        status("Calculando parámetros ópticos...");
-        opticalResult = null;
-        opticalError = null;
-        $("optical-result").classList.remove("error");
-        $("optical-result").textContent = "Calculando parámetros ópticos...";
-        const response = await check(await fetch("/calibration/optical", {
-          method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({samples})
-        }));
-        opticalResult = await response.json();
-        $("optical-result").textContent =
-          `FOV horizontal: ${opticalResult.horizontal_fov_degrees.toFixed(2)}°\n` +
-          `FOV vertical: ${opticalResult.vertical_fov_degrees.toFixed(2)}°\n` +
-          `Pan: ${opticalResult.pan_degrees_per_unit.toFixed(2)}°/unidad ONVIF\n` +
-          `Tilt: ${opticalResult.tilt_degrees_per_unit.toFixed(2)}°/unidad ONVIF\n` +
-          `Inclinación del eje en la referencia: ${opticalResult.reference_axis_tilt_degrees.toFixed(2)}°\n` +
-          `Referencia: pan ${opticalResult.reference_pan.toFixed(4)}, tilt ${opticalResult.reference_tilt.toFixed(4)}\n` +
-          `Error angular RMS: ${opticalResult.rms_error_degrees.toFixed(3)}° · muestras: ${opticalResult.samples}`;
-        status("Estimación calculada. Revisa el error y las hipótesis del modelo.");
-      } catch (error) {
-        opticalError = error.message;
-        $("optical-result").textContent = `No se pudo calcular la calibración: ${opticalError}`;
-        $("optical-result").classList.add("error");
-        status(opticalError, true);
-      } finally { setBusy(false); }
-    });
-    $("clear-optical").addEventListener("click", () => {
-      if (!confirm("¿Borrar todas las muestras ópticas?")) return;
-      samples = [];
-      opticalResult = null;
-      opticalError = null;
-      preparedSample = null;
-      $("optical-result").textContent = "";
-      $("optical-result").classList.remove("error");
-      $("sample-instructions").textContent = "Prepara una muestra antes de hacer clic.";
-      renderSamples();
-    });
-    $("export-optical").addEventListener("click", () => {
-      const url = URL.createObjectURL(new Blob([JSON.stringify({samples, result: opticalResult, error: opticalError}, null, 2)], {type: "application/json"}));
-      const link = document.createElement("a");
-      link.href = url;
-      link.download = "calibracion-optica.json";
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    });
-    $("import-optical").addEventListener("change", async event => {
-      if (busy || !event.target.files.length) return;
-      setBusy(true);
-      try {
-        const file = event.target.files[0];
-        if (file.size > 1024 * 1024) throw new Error("El archivo supera el límite de 1 MB.");
-        const data = JSON.parse(await file.text());
-        if (!data || !Array.isArray(data.samples) || data.samples.length > 60) {
-          throw new Error("El JSON debe contener una lista de hasta 60 muestras.");
-        }
-        const imported = data.samples.map(sample => {
-          if (!sample || typeof sample !== "object" || Array.isArray(sample)) {
-            throw new Error("Cada muestra debe ser un objeto.");
-          }
-          const {pan, tilt, x, y, aspect} = sample;
-          if (![pan, tilt, x, y, aspect].every(Number.isFinite) ||
-              [pan, tilt, x, y].some(value => Math.abs(value) > 1) ||
-              aspect < 0.5 || aspect > 4) {
-            throw new Error("Una muestra contiene coordenadas o aspecto inválidos.");
-          }
-          return {pan, tilt, x, y, aspect};
-        });
-        samples = imported;
-        preparedSample = null;
-        opticalResult = null;
-        opticalError = null;
-        renderSamples();
-        $("optical-result").classList.remove("error");
-        $("optical-result").textContent = `${samples.length} muestras importadas. Calcula de nuevo los parámetros.`;
-        $("sample-instructions").textContent = "Prepara una muestra antes de hacer clic.";
-        status(`${samples.length} muestras importadas.`);
-      } catch (error) {
-        $("optical-result").textContent = `No se pudieron importar las muestras: ${error.message}`;
-        $("optical-result").classList.add("error");
-        status(error.message, true);
-      } finally {
-        event.target.value = "";
-        setBusy(false);
+    function renderMeasuredScales() {
+      for (const axis of ["pan", "tilt"]) {
+        const result = measuredScales[axis];
+        $(`measure-${axis}`).textContent = result
+          ? `${axis}: ${result.before[axis].toFixed(6)} → ${result.after[axis].toFixed(6)}; ` +
+            `desplazamiento ${result.delta.toFixed(6)}, escala ${result.units_per_fov.toFixed(6)}, ` +
+            `con margen ${(result.maximum * 1.5 * Math.sign(result.units_per_fov)).toFixed(6)} unidades/FOV.`
+          : `${axis}: sin medir.`;
       }
+    }
+    ["username", "password", "profile"].forEach(id => $(id).addEventListener("input", () => {
+      if (measuredScales.pan || measuredScales.tilt) {
+        measuredScales.pan = measuredScales.tilt = null;
+        renderMeasuredScales();
+        measureStatus("Han cambiado las credenciales o el perfil. Mide de nuevo ambos ejes.");
+      }
+    }));
+    document.querySelectorAll("[data-measure-axis]").forEach(button => button.addEventListener("click", async () => {
+      if (busy) return;
+      const axis = button.dataset.measureAxis;
+      const direction = Number(button.dataset.measureDirection);
+      const ignoreMoveStatus = $("ignore-move-status").checked;
+      let auth;
+      try { auth = credentials(); } catch (error) { return measureStatus(error.message, true); }
+      if (!confirm(`Se moverá ${axis} ${direction > 0 ? "+" : "−"} durante 0,1 FOV SIN aplicar los límites PTZ. ` +
+                   "Desactiva el autotracking y verifica que hay espacio libre. " +
+                   (ignoreMoveStatus ? "Se ignorará MoveStatus; la posición estable no garantiza que el motor esté parado. " : "") +
+                   "¿Continuar?")) return;
+      const previous = measuredScales[axis];
+      measuredScales[axis] = null;
+      renderMeasuredScales();
+      setBusy(true);
+      try {
+        $("camera-move-status").textContent = "Estado comunicado por la cámara: pendiente de consulta.";
+        measureStatus(`Midiendo ${axis}; espera a que la cámara se detenga...`);
+        const response = await check(await fetch("/calibration/measure-fov", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({...auth, axis, direction, confirm_unbounded: true, ignore_move_status: ignoreMoveStatus})
+        }));
+        const result = await response.json();
+        if (result.axis !== axis || !Number.isFinite(result.units_per_fov) || result.units_per_fov === 0 ||
+            ![result.delta, result.before?.[axis], result.after?.pan, result.after?.tilt].every(Number.isFinite)) {
+          throw new Error("La cámara se pudo mover, pero la medida recibida no es válida.");
+        }
+        if (previous && Math.sign(previous.units_per_fov) !== Math.sign(result.units_per_fov)) {
+          throw new Error("El sentido de posición no coincide con la medida anterior. Borra la medida del eje y repite.");
+        }
+        measuredScales[axis] = {
+          ...result, maximum: Math.max(Math.abs(result.units_per_fov), previous?.maximum || 0)
+        };
+        renderMeasuredScales();
+        renderPosition(result.after);
+        measureStatus(`Medida de ${axis} recibida. Repite o mide el otro eje antes de guardar.`);
+      } catch (error) {
+        measureStatus(error.message, true);
+        try {
+          await readPosition();
+        } catch (positionError) {
+          $("camera-move-status").textContent = `Estado comunicado por la cámara: consulta fallida (${positionError.message}).`;
+        }
+      } finally { setBusy(false); }
+    }));
+    $("clear-measured-scales").addEventListener("click", () => {
+      measuredScales.pan = measuredScales.tilt = null;
+      renderMeasuredScales();
+      measureStatus("Medidas borradas. Mide ambos ejes antes de guardar.");
     });
+    $("save-measured-scales").addEventListener("click", async () => {
+      if (busy) return;
+      setBusy(true);
+      try {
+        if (!measuredScales.pan || !measuredScales.tilt) throw new Error("Mide ambos ejes antes de guardar.");
+        const fov_absolute = {
+          pan_units_per_fov: measuredScales.pan.maximum * 1.5 * Math.sign(measuredScales.pan.units_per_fov),
+          tilt_units_per_fov: measuredScales.tilt.maximum * 1.5 * Math.sign(measuredScales.tilt.units_per_fov)
+        };
+        measureStatus("Guardando escalas medidas...");
+        const response = await check(await fetch("/calibration/fov-absolute", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({...credentials(), fov_absolute})
+        }));
+        const saved = await response.json();
+        savedScalesChanged = true;
+        renderSavedFovScales(saved.fov_absolute);
+        savedLimitsChanged = true;
+        await refreshSavedLimits(true);
+        measureStatus("Escalas medidas guardadas y aplicadas. Verifica los movimientos con precaución.");
+      } catch (error) { measureStatus(error.message, true); } finally { setBusy(false); }
+    });
+    const yamlEditor = $("camera-yaml");
+    let yamlDocument = null;
+    let yamlValid = false;
+    let yamlConflict = false;
+    let yamlSaving = false;
+    let yamlValidationTimer;
+    function yamlStatus(message, error = false) {
+      $("yaml-status").textContent = message;
+      $("yaml-status").classList.toggle("error", error);
+    }
+    function yamlDirty() {
+      return yamlDocument !== null && yamlEditor.value !== yamlDocument.yaml;
+    }
+    function updateYamlSave() {
+      $("save-yaml").disabled = busy || !yamlDirty() || !yamlValid || yamlConflict;
+      yamlEditor.readOnly = yamlSaving || yamlDocument === null;
+    }
+    function showYaml(file, message) {
+      yamlDocument = file;
+      yamlEditor.value = file.yaml;
+      yamlValid = false;
+      yamlConflict = false;
+      yamlStatus(message);
+      updateYamlSave();
+    }
+    async function refreshYaml(discardDraft = false) {
+      if (yamlSaving) return;
+      const previous = yamlDocument;
+      try {
+        const response = await check(await fetch("/calibration/config", {cache: "no-store"}));
+        const file = await response.json();
+        if (yamlSaving || previous !== yamlDocument || (!discardDraft && previous?.revision === file.revision)) return;
+        if (!discardDraft && yamlDirty()) {
+          yamlConflict = true;
+          yamlStatus("El archivo cambió en otra sesión. Copia tus cambios antes de recargar.", true);
+          updateYamlSave();
+        } else {
+          showYaml(file, "Archivo actualizado. Usa Guardar para aplicar tus cambios.");
+        }
+      } catch (error) {
+        if (!yamlSaving && previous === yamlDocument && (!yamlDocument || discardDraft)) yamlStatus(error.message, true);
+      }
+    }
+    yamlEditor.addEventListener("input", () => {
+      clearTimeout(yamlValidationTimer);
+      yamlValid = false;
+      updateYamlSave();
+      if (yamlConflict) return;
+      if (!yamlDirty()) {
+        yamlStatus("Archivo actualizado.");
+        return;
+      }
+      yamlStatus("Comprobando YAML...");
+      const draft = yamlEditor.value;
+      yamlValidationTimer = setTimeout(async () => {
+        try {
+          await check(await fetch("/calibration/config/validate", {
+            method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify({yaml: draft})
+          }));
+          if (draft !== yamlEditor.value || yamlConflict || yamlSaving) return;
+          yamlValid = true;
+          yamlStatus("YAML válido. Cambios pendientes de guardar.");
+        } catch (error) {
+          if (draft === yamlEditor.value && !yamlConflict && !yamlSaving) yamlStatus(error.message, true);
+        }
+        updateYamlSave();
+      }, 350);
+    });
+    $("reload-yaml").addEventListener("click", () => {
+      if (!yamlDirty() || confirm("¿Descartar los cambios locales y cargar el archivo guardado?")) refreshYaml(true);
+    });
+    $("save-yaml").addEventListener("click", async () => {
+      if (busy || !yamlDirty() || !yamlValid || yamlConflict) return;
+      yamlSaving = true;
+      setBusy(true);
+      yamlStatus("Guardando cameras.yaml...");
+      try {
+        const response = await check(await fetch("/calibration/config", {
+          method: "PUT", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({yaml: yamlEditor.value, revision: yamlDocument.revision})
+        }));
+        const file = await response.json();
+        showYaml(file, file.restart_required
+          ? "Archivo guardado. Reinicia el proxy para aplicar los ajustes de arranque."
+          : "Archivo guardado y configuración aplicada.");
+        const [limits, scales] = await Promise.allSettled(
+          ["/calibration/limits", "/calibration/fov-absolute"].map(async path => (await check(await fetch(path))).json())
+        );
+        if (limits.status === "fulfilled") {
+          savedLimitsChanged = true;
+          renderSavedLimits(limits.value);
+        }
+        if (scales.status === "fulfilled") {
+          savedScalesChanged = true;
+          renderSavedFovScales(scales.value.fov_absolute);
+        }
+      } catch (error) { yamlStatus(error.message, true); }
+      finally { yamlSaving = false; setBusy(false); }
+    });
+    refreshYaml();
+    setInterval(() => { if (!document.hidden) refreshYaml(); }, 3000);
   </script>
 </body>
 </html>

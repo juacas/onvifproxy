@@ -1,2 +1,4 @@
 .venv
+.venv-local
 __pycache__
+secrets.yaml

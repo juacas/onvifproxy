@@ -1,0 +1,6 @@
+fastapi
+httpx
+PyYAML
+ruamel.yaml
+uvicorn
+paho-mqtt>=2,<3
