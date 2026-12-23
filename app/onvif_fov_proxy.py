@@ -77,6 +77,11 @@ PTZ_SPACES_ORDER = (
 )
 MAX_MANUAL_PULSE_SECONDS = 0.25
 FRIGATE_ARROW_SPEED = 0.5
+RETRYABLE_INITIALIZATION_OPERATIONS = {
+    "GetCapabilities", "GetServices", "GetDeviceInformation", "GetProfiles",
+    "GetServiceCapabilities", "GetConfigurations", "GetConfigurationOptions",
+    "GetNodes", "GetPresets", "GetStatus",
+}
 
 CONTINUOUS_MOVE_TEMPLATE = """<?xml version="1.0" encoding="utf-8"?>
 <s:Envelope xmlns:s="{soap_namespace}"
@@ -470,12 +475,7 @@ async def request_upstream(
     logger.info("[%s] -> Cámara: %s %s%s", cam_name, method, url, operation_label)
     log_body(logging.DEBUG, f"[{cam_name}] Petición a cámara", content)
     try:
-        response = await client.request(
-            method=method,
-            url=url,
-            content=content,
-            headers=headers,
-        )
+        response = await client.request(method=method, url=url, content=content, headers=headers)
     except httpx.RequestError:
         logger.exception("[%s] Error en petición a cámara: %s %s", cam_name, method, url)
         raise
@@ -492,6 +492,18 @@ async def request_upstream(
     )
     log_body(logging.DEBUG, f"[{cam_name}] Respuesta de cámara", response.content)
     return response
+
+
+async def request_upstream_with_retry(client, cam_name, url, method, content, headers):
+    operation = get_soap_operation(content)
+    try:
+        return await request_upstream(client, cam_name, url, method, content, headers)
+    except httpx.ConnectError:
+        if operation not in RETRYABLE_INITIALIZATION_OPERATIONS:
+            raise
+        logger.warning("[%s] Error de conexión en %s; reintentando una vez", cam_name, operation)
+        await asyncio.sleep(0.2)
+        return await request_upstream(client, cam_name, url, method, content, headers)
 
 
 def log_proxy_response(cam_name: str, status_code: int, body: bytes | str):
@@ -741,6 +753,11 @@ def update_move_status(root, status: dict) -> str | None:
 def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_locks=None,
                       onvif_password: str | None = None) -> FastAPI:
     app = FastAPI(title=f"ONVIF FOV Proxy - {cam_name}")
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "camera": cam_name}
+
     if running_cameras is None:
         running_cameras = {cam_name: cfg}
     if camera_locks is None:
@@ -2139,7 +2156,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
 
             sent_at = asyncio.get_running_loop().time()
             try:
-                resp = await request_upstream(
+                resp = await request_upstream_with_retry(
                     client,
                     cam_name,
                     upstream_url,
@@ -2306,11 +2323,25 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     return app
 
 
+async def check_camera_connectivity(name, cfg, timeout=3.0):
+    host, port = cfg["ip"], cfg.get("onvif_port", 2020)
+    try:
+        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
+        writer.close()
+        await writer.wait_closed()
+    except (OSError, asyncio.TimeoutError) as exc:
+        logger.warning("[%s] Cámara inaccesible al arrancar (%s:%s): %s", name, host, port, exc or "tiempo agotado")
+        return False
+    logger.info("[%s] Conexión TCP a cámara disponible (%s:%s)", name, host, port)
+    return True
+
+
 async def main():
     cameras = load_config()
     secrets_path = Path(os.getenv("SECRETS_PATH") or Path(CONFIG_PATH).with_name("secrets.yaml"))
     passwords = load_onvif_passwords(secrets_path)
     mqtt_config, camera_secrets = load_mqtt_config(secrets_path)
+    await asyncio.gather(*(check_camera_connectivity(name, cfg) for name, cfg in cameras.items()))
     camera_locks = {name: asyncio.Lock() for name in cameras}
     servers = []
     apps = {}

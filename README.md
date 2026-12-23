@@ -147,6 +147,25 @@ The proxy will be available at:
 - ONVIF PTZ endpoint: `http://localhost:8210/onvif/service` (for C210)
 - Web calibration UI: `http://localhost:8210/calibration`
 
+At startup the proxy checks the TCP connection to each configured camera's
+ONVIF host and port in parallel, and reports the result in its logs. An
+unreachable camera does not prevent the proxy from starting. A successful TCP
+connection does not verify ONVIF authentication or camera capabilities.
+
+The Docker healthcheck verifies that every configured proxy port responds to
+`GET /health`. It checks the proxy process, not ongoing camera connectivity;
+inspect the startup logs to diagnose camera connection failures:
+
+```bash
+docker compose logs onvifproxy
+docker inspect --format '{{.State.Health.Status}}' onvifproxy
+```
+
+Docker reports an unhealthy container but does not automatically restart it.
+Rebuild the image with `docker compose up -d --build` after changing the
+Dockerfile. A Compose dependency on `service_healthy` can wait for the proxy,
+but it does not guarantee that the cameras are reachable or ONVIF-ready.
+
 ### Option 2: Manual Python Installation
 
 ```bash
