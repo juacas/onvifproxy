@@ -311,6 +311,106 @@ requested coordinates.
 
 ## ⚙️ Calibrating Pan/Tilt Speed
 
+### Spherical click-to-center model
+
+Each camera can use `ptz_model: basic` (the default, preserving the existing
+linear calculation) or `ptz_model: spherical`. The spherical model unprojects
+the selected image point, corrects radial distortion and uses the camera's
+current calibrated tilt to compute angular pan and tilt. It applies the same
+calculation to the calibration video and ONVIF `RelativeMove`, executes pan
+first and tilt second, and waits between axes. The calibration video displays
+the resulting pan and elevation curves; it refreshes the current position
+approximately every second while the grid and credentials are available,
+including during movement. The result depends on the camera's position updates.
+The canvas overlay shows the world horizon in green, the optical-center pan
+trajectory in blue, the vertical tilt axis, and elevation marks every five
+degrees. Hover over the video to preview the sequential pan and tilt paths;
+the estimate is geometric and may differ from actual movement. The overlay
+also works with `ptz_model: basic` when a `spherical_ptz` block is configured,
+allowing the geometry to be inspected before enabling spherical movement. The
+pan reading is relative to the configured or estimated position reference,
+not a compass bearing.
+
+If the native tilt coordinate does not change, the grid can use the estimated
+position independently of the movement model. First recall the configured
+reference preset, then move the camera until the real horizon crosses the
+optical center. Once the camera is stationary, press **Marcar horizonte actual**
+under the video. This saves the estimated horizon relative to the reference
+preset and uses the configured vertical FOV to convert subsequent estimated
+movement to angles. It does not change `tilt_zero_position` or the source used
+by the spherical movement model. Recall the reference preset again if the
+estimate becomes unknown. The displayed alignment is approximate and can drift
+with motor timing, incorrect FOV or moves made outside the proxy.
+
+Example structure (replace every calibration value with measurements for the
+camera; these values are not defaults or recommendations):
+
+```yaml
+cameras:
+  example:
+    ip: "192.168.1.100"
+    proxy_port: 8210
+    ptz_model: spherical
+    pan_seconds: 2.0
+    tilt_seconds: 2.0
+    speed: 0.8
+    ptz_limits: {pan_min: -0.5, pan_max: 0.5, tilt_min: -0.5, tilt_max: 0.5}
+    fov_absolute: {pan_units_per_fov: 0.3, tilt_units_per_fov: -0.2}
+    spherical_ptz:
+      hfov_degrees: 90
+      vfov_degrees: 60
+      tilt_zero_position: 0.1
+      tilt_degrees_per_unit: -90
+      cx: 0.5                 # optical center as fractions of image width/height
+      cy: 0.5
+      k1: 0.0
+      k2: 0.0
+      k3: 0.0
+      tilt_invert: false      # invert the tilt motor command if required
+      settle_seconds: 0.3     # pause after stopping pan, before starting tilt
+      grid_step_degrees: 10
+```
+
+`tilt_zero_position` is the camera's native ONVIF tilt coordinate when its
+optical axis is level. `tilt_degrees_per_unit` is the signed number of degrees
+per native ONVIF coordinate unit. Measure both using a level reference and a
+second known elevation; generic ONVIF coordinates are not automatically degrees.
+The grid also uses native coordinates by default, even if the calibration panel
+shows an estimated position. The status under the video displays its source,
+the tilt coordinate and the configured horizon coordinate. Pan meridians use
+`fov_absolute.pan_units_per_fov` to track changes in native pan; without that
+scale they remain relative to the center of the image.
+
+If native positions are unreliable and `position_reference_preset` is set,
+`spherical_ptz.position_source: estimated` explicitly switches the grid and
+spherical calculation to the proxy's estimated FOV coordinates. In that mode
+`tilt_zero_position` is measured in estimated FOV units from the reference preset,
+and `tilt_degrees_per_unit` is degrees per full vertical FOV; native values must
+be recalibrated for those different units. The grid disappears if the reference
+is unknown. Estimates drift and cannot track movement sent directly to the camera.
+
+The model requires current native `GetStatus` pan/tilt coordinates, calibrated
+`ptz_limits` and signed `fov_absolute` scales. To validate a forwarded ONVIF
+request and issue fresh authenticated queries and moves, configure that camera's
+`onvif_password` in `secrets.yaml` as described below. Invalid or unavailable
+calibration rejects the spherical move instead of silently falling back.
+
+Alternatively provide pixel intrinsics `image_width`, `image_height`, `fx`,
+`fy` and optionally `cx_pixels`, `cy_pixels` instead of FOV and fractional
+`cx`, `cy`. The optics describe the current stream at a **fixed zoom**; update
+the calibration when the optical zoom changes. This implementation does not
+track zoom-dependent intrinsics automatically.
+
+Motor durations still depend on calibrated `pan_seconds`, `tilt_seconds` and
+`speed`, assuming motor angle is approximately linear in time and that these
+times represent one angular FOV at that speed. The configured ONVIF position
+scales convert the resulting angular FOV fractions for limit clamping. Motor
+lag, nonlinear optics, unreliable coordinates or inaccurate calibration can
+produce errors or overshoot: these software limits are not physical stops.
+Use `ptz_model: basic` to select the original calculation explicitly.
+
+### Calibrating motor speeds
+
 1. Open `http://localhost:8210/calibration` on the camera's proxy port.
    Enter the ONVIF credentials, select **Detectar perfiles**, then select a
    profile with PTZ support. The video uses the configured go2rtc stream.

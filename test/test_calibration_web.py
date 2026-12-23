@@ -1,4 +1,5 @@
 import asyncio
+import math
 import socket
 import tempfile
 import unittest
@@ -93,6 +94,13 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             })
         self.assertEqual(cross_origin.status_code, 403)
         self.assertEqual(self.calls, [])
+
+    async def test_canvas_renderer_is_served_locally(self):
+        response = await self.client.get("/calibration/ptz-overlay.js")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("javascript", response.headers["content-type"])
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertIn("class PTZOverlayRenderer", response.text)
 
     async def test_snapshot_and_fov_before_after(self):
         headers = {"Origin": "http://proxy:8211"}
@@ -445,6 +453,197 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first_durations, second_durations)
         self.assertAlmostEqual(first_durations[0], 0.498 * 1.3)
 
+    async def test_spherical_calibration_uses_native_tilt_and_sequential_moves(self):
+        self.status_position = '<tt:Position><tt:PanTilt x="0" y="0"/></tt:Position>'
+        config = {"ip": "camera", "proxy_port": 8211, "pan_seconds": 2.0, "tilt_seconds": 2.0,
+                  "ptz_model": "spherical", "ptz_limits": {
+                      "pan_min": -1, "pan_max": 1, "tilt_min": -1, "tilt_max": 1},
+                  "fov_absolute": {"pan_units_per_fov": 0.1, "tilt_units_per_fov": 0.1},
+                  "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 90,
+                                    "tilt_zero_position": 0, "tilt_degrees_per_unit": 90,
+                                    "settle_seconds": 0}}
+        app = proxy.create_camera_app("test", config, onvif_password="p")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                 patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
+                result = await client.post("/calibration/move", json={"username": "u", "password": "p",
+                                           "x": 1, "y": 0.5, "snapshots": False})
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual([x[0] for x in self.calls],
+                                 ["GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop"])
+                expected_pan = math.atan(1) / (math.pi / 2) * 2
+                expected_tilt = math.atan2(0.5, math.sqrt(2)) / (math.pi / 2) * 2
+                self.assertAlmostEqual(sleep.call_args_list[0].args[0], expected_pan)
+                self.assertAlmostEqual(sleep.call_args_list[1].args[0], expected_tilt)
+                sleep.reset_mock()
+                self.calls.clear()
+                envelope = ET.fromstring(
+                    f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}"><s:Body>'
+                    '<t:RelativeMove><t:ProfileToken>profile_1</t:ProfileToken><t:Translation>'
+                    '<tt:PanTilt x="1" y="0.5"/></t:Translation></t:RelativeMove>'
+                    '</s:Body></s:Envelope>'
+                )
+                header = ET.Element(f"{{{SOAP}}}Header")
+                header.append(proxy.username_security("u", "p"))
+                envelope.insert(0, header)
+                onvif = await client.post("/onvif/service", content=ET.tostring(envelope))
+                self.assertEqual(onvif.status_code, 200, onvif.text)
+                self.assertEqual([x[0] for x in self.calls],
+                                 ["GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop"])
+                self.assertAlmostEqual(sleep.call_args_list[0].args[0], expected_pan)
+                self.assertAlmostEqual(sleep.call_args_list[1].args[0], expected_tilt)
+                status = await client.post("/calibration/status", json={"username": "u", "password": "p"})
+                self.assertEqual(status.status_code, 200)
+                self.assertEqual(status.json()["spherical_grid"]["tilt_degrees"], 0)
+                self.assertTrue(status.json()["spherical_grid"]["lines"])
+                intrinsics = status.json()["spherical_grid"]["intrinsics"]
+                self.assertAlmostEqual(intrinsics["fx"], 0.5)
+                self.assertAlmostEqual(intrinsics["fy"], 0.5)
+                self.assertEqual(status.json()["spherical_grid"]["motion_position_source"], "native")
+
+    async def test_spherical_without_limits_rejects_movement(self):
+        app = proxy.create_camera_app("test", {"ip": "camera", "proxy_port": 8211,
+                                     "ptz_model": "spherical", "spherical_ptz": {
+                                         "hfov_degrees": 90, "vfov_degrees": 90,
+                                         "tilt_zero_position": 0, "tilt_degrees_per_unit": 90}})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                result = await client.post("/calibration/move", json={"username": "u", "password": "p",
+                                           "x": 1, "y": 0, "snapshots": False})
+        self.assertEqual(result.status_code, 409)
+        self.assertFalse(self.calls)
+
+    async def test_spherical_grid_is_available_with_basic_motion(self):
+        self.status_position = '<tt:Position><tt:PanTilt x="0" y="0"/></tt:Position>'
+        app = proxy.create_camera_app("test", {"ip": "camera", "proxy_port": 8211,
+                                     "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 60,
+                                                       "tilt_zero_position": 0, "tilt_degrees_per_unit": 90}})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            projection = await client.get("/calibration/projection")
+            self.assertEqual(projection.json(), {"spherical": True, "ptz_model": "basic"})
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                result = await client.post("/calibration/status", json={"username": "u", "password": "p"})
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(result.json()["spherical_grid"]["lines"])
+
+    async def test_grid_tracks_native_pan_and_tilt_and_reuses_geometry_for_pan(self):
+        self.status_positions = [
+            '<tt:Position><tt:PanTilt x="0" y="0"/></tt:Position>',
+            '<tt:Position><tt:PanTilt x="0.25" y="0"/></tt:Position>',
+            '<tt:Position><tt:PanTilt x="0.25" y="0.1"/></tt:Position>',
+        ]
+        app = proxy.create_camera_app("test", {"ip": "camera", "proxy_port": 8211,
+                                     "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 60,
+                                                       "tilt_zero_position": 0, "tilt_degrees_per_unit": 90}})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                 patch.object(proxy, "spherical_grid", wraps=proxy.spherical_grid) as calculate:
+                grids = [(await client.post("/calibration/status", json={"username": "u", "password": "p"})).json()["spherical_grid"]
+                         for _ in range(3)]
+        self.assertEqual([grid["pan_position"] for grid in grids], [0, 0.25, 0.25])
+        self.assertEqual([grid["tilt_degrees"] for grid in grids], [0, 0, 9])
+        self.assertEqual(grids[0]["lines"], grids[1]["lines"])
+        self.assertNotEqual(grids[1]["lines"], grids[2]["lines"])
+        self.assertEqual(calculate.call_count, 2)
+
+    async def test_grid_tracks_calibrated_pan_and_native_horizon(self):
+        self.status_positions = [
+            '<tt:Position><tt:PanTilt x="0" y="1"/></tt:Position>',
+            '<tt:Position><tt:PanTilt x="0.025" y="1"/></tt:Position>',
+            '<tt:Position><tt:PanTilt x="0.025" y="0.9"/></tt:Position>',
+        ]
+        app = proxy.create_camera_app("test", {
+            "ip": "camera", "proxy_port": 8211,
+            "fov_absolute": {"pan_units_per_fov": 0.25, "tilt_units_per_fov": 0.25},
+            "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 60,
+                              "tilt_zero_position": 1, "tilt_degrees_per_unit": -90},
+        })
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake):
+                grids = [(await client.post("/calibration/status", json={"username": "u", "password": "p"})).json()["spherical_grid"]
+                         for _ in range(3)]
+        self.assertEqual(grids[0]["tilt_degrees"], 0)
+        self.assertEqual(grids[0]["tilt_zero_position"], 1)
+        self.assertEqual(grids[0]["position_source"], "native")
+        self.assertTrue(grids[1]["pan_tracks"])
+        self.assertNotEqual(grids[0]["lines"], grids[1]["lines"])
+        self.assertAlmostEqual(grids[2]["tilt_degrees"], 9)
+        horizon = next(line for line in grids[2]["lines"] if line["kind"] == "elevation" and line["angle"] == 0)
+        self.assertTrue(all(y > 0.5 for x, y in horizon["points"] if 0.45 <= x <= 0.55))
+
+    async def test_mark_horizon_uses_estimated_position_when_native_tilt_is_fixed(self):
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            payload = {
+                "GetPresets": '<t:Preset token="ref"><tt:Name>pos1</tt:Name></t:Preset>',
+                "GetStatus": '<t:PTZStatus><tt:Position><tt:PanTilt x="0" y="1"/></tt:Position></t:PTZStatus>',
+            }.get(operation, "")
+            return httpx.Response(200, request=httpx.Request(method, url), content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}"><s:Body>'
+                f'<t:{operation}Response>{payload}</t:{operation}Response></s:Body></s:Envelope>'
+            ))
+
+        config = {"ip": "camera", "proxy_port": 8211, "position_reference_preset": "pos1",
+                  "tilt_seconds": 1.6, "sequential_axes": True,
+                  "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 60,
+                                    "tilt_zero_position": 1, "tilt_degrees_per_unit": -90}}
+        app = proxy.create_camera_app("test", config)
+        account = {"username": "u", "password": "p", "profile": "p1"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream), \
+                 patch.object(proxy, "save_camera_grid_calibration") as save, \
+                 patch.object(proxy.asyncio, "sleep", return_value=None):
+                unknown = await client.post("/calibration/grid/horizon", json=account)
+                self.assertEqual(unknown.status_code, 409)
+                recall = await client.post("/calibration/onvif", json={**account, "operation": "GotoPreset", "preset_token": "ref"})
+                self.assertIsNone(recall.json()["error"])
+                move = {**account, "x": 0, "y": 0.4, "snapshots": False}
+                self.assertEqual((await client.post("/calibration/move", json=move)).status_code, 200)
+                marked = await client.post("/calibration/grid/horizon", json=account)
+                self.assertEqual(marked.status_code, 200, marked.text)
+                self.assertAlmostEqual(marked.json()["position"], 0.2)
+                saved = save.call_args.args[1]
+                self.assertEqual(saved["grid_position_source"], "estimated")
+                self.assertEqual(saved["grid_tilt_degrees_per_unit"], 60)
+                level = (await client.post("/calibration/status", json=account)).json()["spherical_grid"]
+                self.assertAlmostEqual(level["tilt_degrees"], 0)
+                self.assertEqual((await client.post("/calibration/move", json=move)).status_code, 200)
+                raised = (await client.post("/calibration/status", json=account)).json()["spherical_grid"]
+                self.assertAlmostEqual(raised["tilt_degrees"], 12)
+                self.assertNotEqual(level["lines"], raised["lines"])
+                self.assertEqual(config["spherical_ptz"]["tilt_zero_position"], 1)
+
+    async def test_save_grid_horizon_preserves_existing_spherical_settings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cameras.yaml"
+            path.write_text("cameras:\n  test:\n    spherical_ptz:\n      tilt_zero_position: 1.0 # native horizon\n", encoding="utf-8")
+            with patch.object(proxy, "CONFIG_PATH", str(path)):
+                proxy.save_camera_grid_calibration("test", {"grid_position_source": "estimated", "grid_tilt_zero_position": 0.2})
+            content = path.read_text(encoding="utf-8")
+            self.assertIn("# native horizon", content)
+            settings = proxy.yaml.safe_load(content)["cameras"]["test"]["spherical_ptz"]
+            self.assertEqual(settings["tilt_zero_position"], 1)
+            self.assertEqual(settings["grid_tilt_zero_position"], 0.2)
+
+    async def test_spherical_pan_is_clamped_to_configured_limit(self):
+        self.status_position = '<tt:Position><tt:PanTilt x="0.49" y="0"/></tt:Position>'
+        config = {"ip": "camera", "proxy_port": 8211, "pan_seconds": 2.0,
+                  "ptz_model": "spherical", "ptz_limits": {
+                      "pan_min": -0.5, "pan_max": 0.5, "tilt_min": -1, "tilt_max": 1},
+                  "fov_absolute": {"pan_units_per_fov": 0.1, "tilt_units_per_fov": 0.1},
+                  "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 90,
+                                    "tilt_zero_position": 0, "tilt_degrees_per_unit": 90,
+                                    "settle_seconds": 0}}
+        app = proxy.create_camera_app("test", config)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                 patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
+                response = await client.post("/calibration/move", json={"username": "u", "password": "p",
+                                             "x": 1, "y": 0, "snapshots": False})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["limited_axes"], ["pan"])
+        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 0.2)
+
     async def test_read_camera_position(self):
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
             response = await self.client.post("/calibration/status", json={
@@ -552,6 +751,9 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         app = proxy.create_camera_app("test", {
             "ip": "fake-camera", "proxy_port": 8211, "position_reference_preset": "Referencia",
             "pan_seconds": 1.6, "tilt_seconds": 1.6, "speed": 0.8, "sequential_axes": True,
+            "spherical_ptz": {"hfov_degrees": 90, "vfov_degrees": 60,
+                              "tilt_zero_position": 0, "tilt_degrees_per_unit": 60,
+                              "position_source": "estimated"},
         })
         account = {"username": "u", "password": "p", "profile": "p1"}
 
@@ -588,10 +790,13 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 status = (await client.post("/calibration/status", json=account)).json()
                 self.assertAlmostEqual(status["pan"], 0.20625)
                 self.assertAlmostEqual(status["tilt"], -0.125)
+                self.assertEqual(status["spherical_grid"]["position_source"], "estimated")
+                self.assertAlmostEqual(status["spherical_grid"]["tilt_degrees"], -7.5)
                 other = await client.post("/onvif/service", content=soap("GotoPreset", "<t:PresetToken>other-8</t:PresetToken>"))
                 self.assertEqual(other.status_code, 200)
                 unknown = await client.post("/calibration/status", json=account)
                 self.assertIsNone(unknown.json()["pan"])
+                self.assertIn("spherical_grid_error", unknown.json())
                 anchored = await client.post("/onvif/service", content=soap("GotoPreset", "<t:PresetToken>ref-7</t:PresetToken>"))
                 self.assertEqual(anchored.status_code, 200)
                 status = (await client.post("/calibration/status", json=account)).json()

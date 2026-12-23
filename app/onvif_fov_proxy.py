@@ -25,6 +25,7 @@ from ruamel.yaml.error import YAMLError as RoundTripYAMLError
 from starlette.concurrency import run_in_threadpool
 
 from app.fov_math import EstimatedPosition, calculate_fov_move, calculate_sequential_fov_moves
+from app.spherical_ptz import validate_spherical_config, tilt_radians, unproject, focal_lengths, grid as spherical_grid
 from app.onvif_security import WSSE, username_security
 from app.dahua_camera import register_dahua_routes
 from app.dahua_mqtt import DahuaMQTT, load_mqtt_config
@@ -240,6 +241,17 @@ def validate_config_document(content):
                 validate_limits(cfg["ptz_limits"])
             if "fov_absolute" in cfg:
                 validate_fov_absolute(cfg["fov_absolute"])
+            if cfg.get("ptz_model", "basic") not in ("basic", "spherical"):
+                raise ValueError("ptz_model debe ser basic o spherical.")
+            if "spherical_ptz" in cfg:
+                projection = validate_spherical_config(cfg["spherical_ptz"])
+                if "estimated" in (projection["position_source"], projection["grid_position_source"]) and not cfg.get("position_reference_preset"):
+                    raise ValueError("La posición esférica estimada requiere position_reference_preset.")
+            if cfg.get("ptz_model", "basic") == "spherical":
+                if "spherical_ptz" not in cfg:
+                    raise ValueError("El modelo esférico requiere spherical_ptz.")
+                if "ptz_limits" not in cfg or "fov_absolute" not in cfg:
+                    raise ValueError("El modelo esférico requiere ptz_limits y fov_absolute calibrados.")
             for key, default in (("pan_seconds", 1.6), ("tilt_seconds", 0.9), ("speed", 0.8)):
                 value = cfg.get(key, default)
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
@@ -277,6 +289,24 @@ def save_camera_setting(cam_name, key, value):
 
 def save_camera_limits(cam_name, limits):
     save_camera_setting(cam_name, "ptz_limits", limits)
+
+
+def save_camera_grid_calibration(cam_name, values):
+    yaml_editor = YAML()
+    yaml_editor.preserve_quotes = True
+    with locked_config_file("r+") as file:
+        original = file.read()
+        data = yaml_editor.load(original)
+        try:
+            spherical = data["cameras"][cam_name]["spherical_ptz"]
+        except (KeyError, TypeError) as exc:
+            raise ValueError("No se encontró la configuración esférica de la cámara.") from exc
+        if not isinstance(spherical, dict):
+            raise ValueError("La configuración esférica no es válida.")
+        spherical.update(values)
+        output = io.StringIO()
+        yaml_editor.dump(data, output)
+        write_config(file, original, output.getvalue())
 
 
 def parse_position(root, *, require_generic_space=False):
@@ -784,8 +814,17 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     estimate = EstimatedPosition() if reference_preset else None
     preset_names = {}
     profile_timeouts = {}
+    grid_cache = {"key": None, "value": None}
     onvif_port = cfg.get("onvif_port", 2020)
     tapo_base_url = f"http://{cfg['ip']}:{onvif_port}"
+
+    def spherical_position(model, native_position):
+        if model["position_source"] == "native":
+            return native_position
+        position = estimate.at(asyncio.get_running_loop().time()) if estimate is not None else None
+        if position is None:
+            raise LimitError("La rejilla necesita una posición estimada válida; vuelve al preset de referencia.")
+        return position
 
     def effective_move_status(state, position, profile_token):
         zoom = state["zoom"] if state["zoom"] in ("MOVING", "IDLE") else "IDLE"
@@ -910,15 +949,15 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
 
     async def perform_timed_fov_moves(client, path, headers, security_header, profile_token, dx, dy, moves,
                                       security_factory=None, *, interruption=None, soap_namespace=SOAP_NS,
-                                      exchanges=None, rewrite_actions=False):
+                                      exchanges=None, rewrite_actions=False, settle_seconds=0):
         def action_headers(operation):
             if interruption is not None or security_factory is not None or rewrite_actions:
                 return onvif_action_headers(soap_namespace, operation, headers)
             return headers
 
         executed = False
-        for vx, vy, duration in moves:
-            if estimate is not None and movement_interrupted.is_set():
+        for index, (vx, vy, duration) in enumerate(moves):
+            if (estimate is not None or settle_seconds) and movement_interrupted.is_set():
                 break
             if duration <= 0 or not (vx or vy):
                 continue
@@ -985,6 +1024,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 if estimate is not None:
                     estimate.stop(deadline if completed else stopped)
                 position_samples.pop(profile_token, None)
+            if settle_seconds and index < len(moves) - 1:
+                try:
+                    await asyncio.wait_for(movement_interrupted.wait(), timeout=settle_seconds)
+                    raise LimitError("Se solicitó Stop durante la espera entre ejes.")
+                except asyncio.TimeoutError:
+                    pass
         if not executed:
             raise LimitError("No se envió ningún movimiento PTZ.")
 
@@ -1066,7 +1111,10 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             return None
 
         async with move_lock:
-            if estimate is not None:
+            if cfg.get("ptz_model", "basic") not in ("basic", "spherical"):
+                raise LimitError("ptz_model debe ser basic o spherical.")
+            spherical = cfg.get("ptz_model", "basic") == "spherical" and not absolute
+            if estimate is not None or spherical:
                 movement_interrupted.clear()
             upstream_status = None
             if authenticate_forwarded:
@@ -1079,6 +1127,31 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     logger.warning("[%s] GetStatus devolvió %s al validar el movimiento", cam_name,
                                    get_soap_operation(ET.tostring(upstream_status)) or "SOAP inválido")
                     raise LimitError("La cámara no validó la autenticación del movimiento ONVIF.")
+                if movement_interrupted.is_set():
+                    raise LimitError("Se solicitó Stop mientras se comprobaba el movimiento.")
+            model = None
+            if spherical:
+                try:
+                    model = validate_spherical_config(cfg.get("spherical_ptz"))
+                    if configured_limits(cfg) is None or "fov_absolute" not in cfg:
+                        raise LimitError("El modelo esférico requiere límites PTZ y escalas FOV calibrados.")
+                    if security_factory is None:
+                        raise LimitError("El modelo esférico requiere credenciales ONVIF configuradas para consultar la inclinación.")
+                    if upstream_status is None:
+                        upstream_status = await motion_status(
+                            client, path, security_factory(), profile_token, soap_namespace=soap_namespace,
+                            incoming_headers=headers,
+                        )
+                    native_position = parse_position(upstream_status, require_generic_space=True)
+                    _, source_tilt = spherical_position(model, native_position)
+                    tilt = tilt_radians(model, source_tilt)
+                    pan_angle, tilt_angle = unproject(model, 0.5 + dx, 0.5 - dy, tilt)
+                    dx = pan_angle / math.radians(model["hfov_degrees"])
+                    dy = tilt_angle / math.radians(model["vfov_degrees"]) * (-1 if model["tilt_invert"] else 1)
+                    logger.info("[%s] Modelo esférico: tilt=%.2f° Δpan=%+.2f° Δtilt=%+.2f°",
+                                cam_name, math.degrees(tilt), math.degrees(pan_angle), math.degrees(tilt_angle))
+                except ValueError as exc:
+                    raise LimitError(f"Calibración esférica inválida: {exc}") from exc
                 if movement_interrupted.is_set():
                     raise LimitError("Se solicitó Stop mientras se comprobaba el movimiento.")
             limits = configured_limits(cfg)
@@ -1095,7 +1168,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 dx, dy = dx - position[0], dy - position[1]
             limited_axes = set()
             if limits is not None:
-                if any(not math.isfinite(value) or abs(value) > 1 for value in (dx, dy)):
+                if any(not math.isfinite(value) or (not spherical and abs(value) > 1) for value in (dx, dy)):
                     raise LimitError("El desplazamiento FOV debe estar entre -1 y 1.")
                 try:
                     scale = validate_fov_absolute(cfg.get("fov_absolute"))
@@ -1121,7 +1194,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 dx, dy = bounded_dx, bounded_dy
                 if not dx and not dy:
                     raise LimitError("Se alcanzó un límite PTZ; no se envió ninguna orden nueva.")
-            if cfg.get("sequential_axes", False):
+            if spherical or cfg.get("sequential_axes", False):
                 moves = calculate_sequential_fov_moves(dx, dy, cfg)
             else:
                 vx, vy, duration = calculate_fov_move(dx, dy, cfg)
@@ -1140,7 +1213,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             await perform_timed_fov_moves(
                 client, path, headers, security_header, profile_token, dx, dy, moves,
                 security_factory=security_factory, soap_namespace=soap_namespace, exchanges=exchanges,
-                rewrite_actions=absolute,
+                rewrite_actions=absolute, settle_seconds=model["settle_seconds"] if model else 0,
             )
             if absolute and movement_interrupted.is_set():
                 raise LimitError("Se interrumpió AbsoluteMove antes de llegar al destino.")
@@ -1555,6 +1628,11 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
         )
 
+    @app.get("/calibration/ptz-overlay.js")
+    async def calibration_overlay_script():
+        return Response(content=Path(__file__).with_name("ptz_overlay.js").read_text(encoding="utf-8"),
+                        media_type="application/javascript", headers={"Cache-Control": "no-store"})
+
     @app.get("/favicon.ico")
     async def favicon():
         return Response(status_code=204)
@@ -1570,6 +1648,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             raise HTTPException(503, "No se pudo leer cameras.yaml.") from exc
         response.headers["Cache-Control"] = "no-store"
         return document
+
+    @app.get("/calibration/projection")
+    async def calibration_projection(request: Request):
+        check_calibration_origin(request)
+        return {"spherical": "spherical_ptz" in cfg,
+                "ptz_model": cfg.get("ptz_model", "basic")}
 
     async def config_editor_data(request):
         check_calibration_origin(request)
@@ -1806,12 +1890,81 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             raise HTTPException(502, "La cámara no devolvió una posición PanTilt válida.") from exc
         state = parse_camera_move_status(root)
         pan, tilt = position if position is not None else (None, None)
-        return {
+        result = {
             "pan": pan, "tilt": tilt,
             **({"position_estimated": True, "reference_preset": reference_preset} if estimate is not None else {}),
             "move_status": state,
             "effective_move_status": effective_move_status(state, position, escape(data.get("profile", "profile_1"))),
         }
+        if "spherical_ptz" in cfg:
+            try:
+                model = validate_spherical_config(cfg.get("spherical_ptz"))
+                model = {**model, "position_source": model["grid_position_source"],
+                         "tilt_zero_position": model["grid_tilt_zero_position"],
+                         "tilt_degrees_per_unit": model["grid_tilt_degrees_per_unit"]}
+                native_position = (parse_position(root, require_generic_space=True)
+                                   if model["position_source"] == "native" else None)
+                source_pan, source_tilt = spherical_position(model, native_position)
+                tilt = tilt_radians(model, source_tilt)
+                pan_angle = None
+                if model["position_source"] == "estimated":
+                    pan_angle = source_pan * math.radians(model["hfov_degrees"])
+                elif "fov_absolute" in cfg:
+                    scale = validate_fov_absolute(cfg["fov_absolute"])
+                    pan_angle = source_pan / scale["pan_units_per_fov"] * math.radians(model["hfov_degrees"])
+                if pan_angle is not None:
+                    if not math.isfinite(pan_angle):
+                        raise ValueError("La escala FOV de pan produce un ángulo no válido.")
+                    pan_angle = math.remainder(pan_angle, 2 * math.pi)
+                key = (tuple(sorted(model.items())), tilt, pan_angle)
+                if grid_cache["key"] != key:
+                    grid_cache.update(key=key, value=spherical_grid(model, tilt, pan_angle or 0))
+                fx, fy = focal_lengths(model)
+                result["spherical_grid"] = {"tilt_degrees": math.degrees(tilt), "lines": grid_cache["value"],
+                                            "cx": model["cx"], "cy": model["cy"], "pan_position": source_pan,
+                                            "tilt_position": source_tilt, "tilt_zero_position": model["tilt_zero_position"],
+                                            "position_source": model["position_source"], "pan_tracks": pan_angle is not None,
+                                            "motion_position_source": cfg["spherical_ptz"].get("position_source", "native"),
+                                            "pan_degrees": math.degrees(pan_angle) if pan_angle is not None else None,
+                                            "intrinsics": {"fx": fx, "fy": fy, "cx": model["cx"], "cy": model["cy"],
+                                                           "k1": model["k1"], "k2": model["k2"], "k3": model["k3"],
+                                                           "hfov_degrees": model["hfov_degrees"], "vfov_degrees": model["vfov_degrees"]}}
+            except (ValueError, LimitError) as exc:
+                result["spherical_grid_error"] = str(exc)
+        return result
+
+    @app.post("/calibration/grid/horizon")
+    async def calibration_grid_horizon(request: Request):
+        data = await calibration_data(request)
+        if estimate is None:
+            raise HTTPException(409, "Configura primero un preset de referencia para estimar la posición.")
+        if move_lock.locked():
+            raise HTTPException(409, "Espera a que termine el movimiento antes de marcar el horizonte.")
+        async with move_lock:
+            try:
+                model = validate_spherical_config(cfg.get("spherical_ptz"))
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                await camera_ptz_request(client, data, "GetStatus")
+            now = asyncio.get_running_loop().time()
+            position = estimate.at(now)
+            if position is None:
+                raise HTTPException(409, f"Vuelve al preset de referencia {reference_preset} antes de marcar el horizonte.")
+            if estimate.motion is not None:
+                _, started, duration = estimate.motion
+                if duration is None or now < started + duration:
+                    raise HTTPException(409, "Espera a que termine el movimiento antes de marcar el horizonte.")
+            changes = {"grid_position_source": "estimated", "grid_tilt_zero_position": position[1],
+                       "grid_tilt_degrees_per_unit": model["vfov_degrees"] * (-1 if model["tilt_invert"] else 1)}
+            updated = {**cfg["spherical_ptz"], **changes}
+            try:
+                validate_spherical_config(updated)
+                await run_in_threadpool(save_camera_grid_calibration, cam_name, changes)
+            except (OSError, ValueError) as exc:
+                raise HTTPException(503, "No se pudo guardar la calibración del horizonte.") from exc
+            cfg["spherical_ptz"] = updated
+        return {"position": position[1], "reference_preset": reference_preset}
 
     @app.post("/calibration/measure-fov")
     async def calibration_measure_fov(request: Request):
