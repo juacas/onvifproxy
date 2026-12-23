@@ -258,7 +258,7 @@ If the camera overshoots or undershoots:
 | Command | How the proxy handles it |
 | --- | --- |
 | `ContinuousMove` | Frigate's directional buttons send a pan/tilt velocity and then `Stop`. Without `ptz_limits`, the proxy forwards the request to the camera. With limits, it reads `GetStatus` and uses the signed FOV scales to cap the velocity and the time available before reaching an edge. It sends a pulse of up to 250 ms, shortened by the requested timeout and the available travel, and sends `Stop` at the end. An incoming `Stop` can interrupt the pulse or cancel a move while its position is still being checked. |
-| `RelativeMove` | Frigate uses a relative FOV translation for click-to-center and autotracking. The proxy advertises `TranslationSpaceFov` and treats the PanTilt translation as fractions of the horizontal and vertical FOV. It emulates the move with timed `ContinuousMove` and `Stop` commands. With limits, it checks the current position and reduces each requested displacement before moving. This emulation handles pan and tilt. |
+| `RelativeMove` | The proxy accepts normalized PanTilt translations from -1 to 1: a value of 1 moves half the horizontal or vertical field of view. It converts these to FOV fractions and emulates the movement with timed `ContinuousMove` and `Stop` commands. With limits, it checks the current position and reduces each requested displacement before moving. This also affects Frigate autotracking and other ONVIF clients. |
 | `AbsoluteMove` | With a reference preset configured, the proxy treats the PanTilt target as FOV coordinates and emulates the displacement from the current estimate. If the estimate has no origin, the proxy recalls the preset and waits for `IDLE` first. Cameras using native coordinates receive the request directly, with clamping when PTZ limits are configured. |
 | `GotoPreset` | With limits, the proxy requests `GetPresets` for the supplied profile using the incoming authentication. It forwards the recall if the camera supplies valid coordinates inside the configured range for that preset. The check covers the reported destination. |
 
@@ -317,7 +317,9 @@ requested coordinates.
 2. Move one axis at a time at the configured speed. Compare the change in
    framing to the requested fraction of the full FOV. A click at the edge
    requests half a FOV on that axis, and the midpoint between center and edge
-   requests a quarter FOV. The **Paso FOV** field sets the step for the arrows.
+   requests a quarter FOV. The calibration controls use ONVIF FOV coordinates:
+   the center is 0 and the image edges are -1 and 1. The **Paso ONVIF FOV**
+   field sets the step for the arrows; 0.4 is one fifth of the full view.
 3. Use `seconds_per_fov = movement_seconds / observed_fov_fraction` to adjust
    `pan_seconds` or `tilt_seconds` in the YAML editor.
 ```yaml

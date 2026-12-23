@@ -254,7 +254,7 @@
     <div class="panel">
       <h2>Controles PTZ</h2>
       <label class="checkbox-option"><input id="frigate-mode" type="checkbox"> Modo Frigate</label>
-      <label>Paso FOV (mayor que 0.01 y hasta 1) <input id="step" type="number" min="0.011" max="1" step="0.01" value="0.2"></label>
+      <label>Paso ONVIF FOV (mayor que 0.02 y hasta 1) <input id="step" type="number" min="0.021" max="1" step="any" value="0.4"></label>
       <div class="ptz">
         <span></span><button type="button" data-x="0" data-y="1" aria-label="Arriba">↑</button><span></span>
         <button type="button" data-x="-1" data-y="0" aria-label="Izquierda">←</button><span></span>
@@ -1163,7 +1163,7 @@
       if (busy) return;
       setBusy(true);
       try {
-        status(frigateMode ? "Probando ContinuousMove y Stop..." : `Movimiento FOV: x=${x.toFixed(3)}, y=${y.toFixed(3)}.`);
+        status(frigateMode ? "Probando ContinuousMove y Stop..." : `Movimiento ONVIF FOV: x=${x.toFixed(3)}, y=${y.toFixed(3)}.`);
         const path = frigateMode ? "/calibration/manual-move" : "/calibration/move";
         const displacement = frigateMode ? {x, y} : {x, y, snapshots: false};
         const response = await check(await fetch(path, {
@@ -1180,7 +1180,7 @@
           if (frigateMode) {
             status(result.moved ? "ContinuousMove y Stop confirmados." : "La prueba terminó sin desplazamiento.");
           } else {
-            status(`Orden enviada: x=${result.x.toFixed(3)}, y=${result.y.toFixed(3)}.${limited}${progress}`);
+            status(`Orden enviada (ONVIF FOV): x=${result.x.toFixed(3)}, y=${result.y.toFixed(3)}.${limited}${progress}`);
           }
         } catch (error) {
           status(`Movimiento completado, pero no se pudo consultar la posición: ${error.message}`, true);
@@ -1191,15 +1191,15 @@
       if ((!mseSocket || mseSocket.readyState !== WebSocket.OPEN) && (!peer || peer.connectionState !== "connected")) return;
       if (!$("current").videoWidth || $("current").readyState < 2) return;
       const rect = $("current").getBoundingClientRect();
-      const x = Math.max(-0.5, Math.min(0.5, (event.clientX - rect.left) / rect.width - 0.5));
-      const y = Math.max(-0.5, Math.min(0.5, 0.5 - (event.clientY - rect.top) / rect.height));
+      const x = Math.max(-1, Math.min(1, 2 * (event.clientX - rect.left) / rect.width - 1));
+      const y = Math.max(-1, Math.min(1, 1 - 2 * (event.clientY - rect.top) / rect.height));
       move(x, y);
     });
     document.querySelectorAll("[data-x]").forEach(button => button.addEventListener("click", () => {
       const {x, y} = button.dataset;
       if ($("frigate-mode").checked) return move(Number(x), Number(y), true);
       const step = Number($("step").value);
-      if (!Number.isFinite(step) || step <= 0.01 || step > 1) return status("El paso debe ser mayor que 0.01 y como máximo 1.", true);
+      if (!Number.isFinite(step) || step <= 0.02 || step > 1) return status("El paso debe ser mayor que 0.02 y como máximo 1.", true);
       return move(Number(x) * step, Number(y) * step);
     }));
     const measuredScales = {pan: null, tilt: null};

@@ -74,7 +74,7 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
                          {"x": "-0.8", "y": "0.0"})
         self.assertEqual(requests[2][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
                          {"x": "0.0", "y": "-0.8"})
-        self.assertEqual(delays, [0.13, 0.45])
+        self.assertEqual(delays, [0.065, 0.225])
 
     async def test_default_diagonal_preserved(self):
         response, requests, delays = await self.perform_move(False)
@@ -82,7 +82,7 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([request[0] for request in requests], ["ContinuousMove", "Stop"])
         self.assertEqual(requests[0][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
                          {"x": "-0.231", "y": "-0.8"})
-        self.assertEqual(delays, [0.45])
+        self.assertEqual(delays, [0.225])
 
     async def test_forwarded_fov_authenticates_original_token_and_renews_each_command(self):
         body = ET.fromstring(RELATIVE_MOVE)
@@ -134,9 +134,35 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_move_stops_and_does_not_report_success(self):
         response, requests, delays = await self.perform_move(True, "ContinuousMove")
-        self.assertEqual(response.status_code, 500)
+        self.assertEqual(response.status_code, 502)
         self.assertEqual([request[0] for request in requests], ["ContinuousMove", "Stop"])
         self.assertEqual(delays, [])
+
+    async def test_forwarded_status_connection_failure_retries_before_move(self):
+        body = ET.fromstring(RELATIVE_MOVE)
+        header = ET.Element(f"{{{SOAP}}}Header")
+        header.append(proxy.username_security("camera-user", "secret"))
+        body.insert(0, header)
+        calls = []
+
+        async def upstream(client, name, url, method, content, headers):
+            operation = proxy.get_soap_operation(content)
+            calls.append(operation)
+            if calls == ["GetStatus"]:
+                raise httpx.ConnectError("temporary DNS failure")
+            return httpx.Response(200, content=(
+                f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}"><s:Body>'
+                f'<t:{operation}Response/></s:Body></s:Envelope>'
+            ), request=httpx.Request(method, url))
+
+        app = proxy.create_camera_app("test", {"ip": "camera", "proxy_port": 8211},
+                                      onvif_password="secret")
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream), \
+                 patch.object(proxy.asyncio, "sleep", return_value=None):
+                response = await client.post("/onvif/service", content=ET.tostring(body))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls, ["GetStatus", "GetStatus", "ContinuousMove", "Stop"])
 
     async def perform_limited_request(self, body, positions, limits=None, sequential=True,
                                       bodies=None, scale=None, failed_operation=None, durations=None,
@@ -233,6 +259,20 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
         self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
 
+    async def test_normalized_relative_endpoints_are_half_fov(self):
+        body = RELATIVE_MOVE.replace('x="-0.1" y="-0.5"', 'x="1" y="-1"')
+        durations = []
+        response, _ = await self.perform_limited_request(body, [(0, 0)], durations=durations)
+        self.assertEqual(response.status_code, 200)
+        self.assertAlmostEqual(durations[0], 0.5 * 1.6)
+        self.assertAlmostEqual(durations[1], 0.5 * 0.9)
+
+    async def test_relative_translation_outside_range_is_rejected(self):
+        body = RELATIVE_MOVE.replace('x="-0.1"', 'x="1.1"')
+        response, requests = await self.perform_limited_request(body, [])
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(requests, [])
+
     async def test_limited_move_uses_configured_times_and_speed(self):
         bodies, durations = [], []
         response, requests = await self.perform_limited_request(
@@ -240,8 +280,8 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             motion_config={"pan_seconds": 1.7, "tilt_seconds": 1.7, "speed": 0.8})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop", "ContinuousMove", "Stop"])
-        self.assertAlmostEqual(durations[0], 0.17)
-        self.assertAlmostEqual(durations[1], 0.85)
+        self.assertAlmostEqual(durations[0], 0.085)
+        self.assertAlmostEqual(durations[1], 0.425)
         self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "-0.8", "y": "0.0"})
         self.assertEqual(bodies[3].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.0", "y": "-0.8"})
 
@@ -255,7 +295,7 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         velocity = bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib
         pan = durations[0] * float(velocity["x"]) / (0.8 * 1.6) * 2.0
         tilt = -0.40016 + durations[0] * float(velocity["y"]) / (0.8 * 0.9) * 0.8
-        self.assertAlmostEqual(pan, -0.2, places=3)
+        self.assertAlmostEqual(pan, -0.1, places=3)
         self.assertAlmostEqual(tilt, -0.5)
         self.assertGreaterEqual(tilt, -0.5)
 
@@ -300,7 +340,7 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(requests, ["GetStatus", "ContinuousMove", "Stop"])
         self.assertEqual(bodies[1].find(f".//{{{SCHEMA}}}PanTilt").attrib, {"x": "0.8", "y": "0.0"})
-        self.assertAlmostEqual(durations[0], 0.16)
+        self.assertAlmostEqual(durations[0], 0.08)
 
     async def test_limited_fov_escapes_profile_token(self):
         body = RELATIVE_MOVE.replace("profile_1", "profile&amp;1")
@@ -353,7 +393,7 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
     async def test_fov_does_not_move_if_position_unavailable(self):
         response, requests = await self.perform_limited_request(RELATIVE_MOVE, [None])
         self.assertEqual(response.status_code, 502)
-        self.assertEqual(requests, ["GetStatus"])
+        self.assertEqual(requests, ["GetStatus", "GetStatus"])
 
     async def test_fov_does_not_move_if_position_check_hangs(self):
         response, requests = await self.perform_limited_request(RELATIVE_MOVE, ["hang"])

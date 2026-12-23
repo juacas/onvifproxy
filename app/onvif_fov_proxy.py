@@ -476,8 +476,9 @@ async def request_upstream(
     log_body(logging.DEBUG, f"[{cam_name}] Petición a cámara", content)
     try:
         response = await client.request(method=method, url=url, content=content, headers=headers)
-    except httpx.RequestError:
-        logger.exception("[%s] Error en petición a cámara: %s %s", cam_name, method, url)
+    except httpx.RequestError as exc:
+        logger.exception("[%s] Error en petición a cámara: %s %s%s (%s): %s",
+                         cam_name, method, url, operation_label, type(exc).__name__, exc)
         raise
 
     response_operation = get_soap_operation(response.content)
@@ -491,6 +492,12 @@ async def request_upstream(
         response_operation_label,
     )
     log_body(logging.DEBUG, f"[{cam_name}] Respuesta de cámara", response.content)
+    if not response.is_success:
+        logger.warning("[%s] Cámara devolvió HTTP %s para %s%s",
+                       cam_name, response.status_code, url, operation_label)
+    elif response_operation == "Fault":
+        logger.warning("[%s] Cámara devolvió un SOAP Fault para %s%s",
+                       cam_name, url, operation_label)
     return response
 
 
@@ -601,6 +608,14 @@ def extract_soap_parts(xml_bytes: bytes):
     dy = float(pantilt_el.attrib.get("y", 0.0)) if pantilt_el is not None else 0.0
 
     return security_xml, profile_token, dx, dy
+
+
+def normalized_translation_to_fov(x, y):
+    """Convert ONVIF's center-to-edge coordinates to full-frame fractions."""
+    if any(isinstance(v, bool) or not isinstance(v, (int, float))
+           or not math.isfinite(v) or abs(v) > 1 for v in (x, y)):
+        raise ValueError("La traslación relativa PanTilt debe estar entre -1 y 1.")
+    return x / 2, y / 2
 
 
 def order_schema_children(parent, order):
@@ -816,13 +831,15 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             soap_namespace=soap_namespace, security_header=security_header, profile_token=profile_token,
         )
         try:
-            response = await asyncio.wait_for(request_upstream(
+            response = await asyncio.wait_for(request_upstream_with_retry(
                 client, cam_name, f"{tapo_base_url}{path}", "POST", payload.encode(),
                 onvif_action_headers(soap_namespace, "GetStatus", incoming_headers),
-            ), timeout=1.0)
+            ), timeout=3.0)
             response.raise_for_status()
             return ET.fromstring(response.content)
         except (asyncio.TimeoutError, httpx.HTTPError, ET.ParseError) as exc:
+            logger.warning("[%s] GetStatus falló al comprobar el movimiento (%s): %s",
+                           cam_name, type(exc).__name__, str(exc) or "tiempo agotado")
             raise LimitError("No se pudo comprobar la posición ONVIF; no se envió ninguna orden nueva.") from exc
 
     async def limited_position(client, path, security_header, profile_token, *,
@@ -1054,14 +1071,13 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             upstream_status = None
             if authenticate_forwarded:
                 movement_interrupted.clear()
-                try:
-                    upstream_status = await motion_status(
-                        client, path, security_header, profile_token,
-                        soap_namespace=soap_namespace, incoming_headers=headers,
-                    )
-                except LimitError as exc:
-                    raise LimitError("La cámara no validó la autenticación del movimiento ONVIF.") from exc
+                upstream_status = await motion_status(
+                    client, path, security_header, profile_token,
+                    soap_namespace=soap_namespace, incoming_headers=headers,
+                )
                 if upstream_status.find(f"./{{{soap_namespace}}}Body/{{{PTZ_NS}}}GetStatusResponse") is None:
+                    logger.warning("[%s] GetStatus devolvió %s al validar el movimiento", cam_name,
+                                   get_soap_operation(ET.tostring(upstream_status)) or "SOAP inválido")
                     raise LimitError("La cámara no validó la autenticación del movimiento ONVIF.")
                 if movement_interrupted.is_set():
                     raise LimitError("Se solicitó Stop mientras se comprobaba el movimiento.")
@@ -1701,10 +1717,11 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
         username, password = data["username"], data["password"]
         profile = data.get("profile", "profile_1")
         x, y = data.get("x"), data.get("y")
-        if any(isinstance(v, bool) or not isinstance(v, (int, float))
-               or not math.isfinite(v) or abs(v) > 1 for v in (x, y)):
-            raise HTTPException(400, "x e y deben ser números entre -1 y 1.")
-        if abs(x) <= 0.01 and abs(y) <= 0.01:
+        try:
+            dx, dy = normalized_translation_to_fov(x, y)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        if abs(dx) <= 0.01 and abs(dy) <= 0.01:
             raise HTTPException(400, "El desplazamiento es demasiado pequeño.")
         snapshots = data.get("snapshots", True)
         if not isinstance(snapshots, bool):
@@ -1722,7 +1739,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     before, before_type = await get_snapshot(client)
                     images["before"] = f"data:{before_type};base64,{base64.b64encode(before).decode()}"
                 limited_axes = await execute_emulated_fov_move(
-                    client, path, {}, "", escape(profile), x, y, security_factory=security_factory,
+                    client, path, {}, "", escape(profile), dx, dy, security_factory=security_factory,
                 )
                 if limited_axes is None:
                     raise HTTPException(409, "La cámara está ocupada.")
@@ -2104,6 +2121,13 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                         sec_header = ET.tostring(security, encoding="unicode") if security is not None else ""
                     else:
                         sec_header, token, dx, dy = extract_soap_parts(body)
+                        try:
+                            fov_dx, fov_dy = normalized_translation_to_fov(dx, dy)
+                        except ValueError as exc:
+                            raise LimitError(str(exc)) from exc
+                        logger.info("[%s] RelativeMove normalizado (%+.3f, %+.3f) -> FOV (%+.3f, %+.3f)",
+                                    cam_name, dx, dy, fov_dx, fov_dy)
+                        dx, dy = fov_dx, fov_dy
                     security_factory = None
                     if onvif_password is not None or estimated_absolute:
                         root = ET.fromstring(body)

@@ -418,8 +418,32 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                          {"x": "-0.8", "y": "0.0"})
         self.assertEqual(self.calls[3][1].find(f".//{{{SCHEMA}}}PanTilt").attrib,
                          {"x": "0.0", "y": "-0.8"})
-        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 1.196)
-        self.assertAlmostEqual(sleep.call_args_list[1].args[0], 0.486)
+        self.assertEqual((response.json()["x"], response.json()["y"]), (-0.92, -0.54))
+        self.assertAlmostEqual(sleep.call_args_list[0].args[0], 0.598)
+        self.assertAlmostEqual(sleep.call_args_list[1].args[0], 0.243)
+
+    async def test_calibration_and_onvif_use_same_relative_coordinates(self):
+        body = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}" xmlns:tt="{SCHEMA}"><s:Body>'
+                '<t:RelativeMove><t:ProfileToken>p</t:ProfileToken><t:Translation>'
+                '<tt:PanTilt x="-0.996" y="0.014"/></t:Translation></t:RelativeMove>'
+                '</s:Body></s:Envelope>')
+        with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+             patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
+            calibration = await self.client.post("/calibration/move", json={
+                "username": "u", "password": "p", "profile": "p",
+                "x": -0.996, "y": 0.014, "snapshots": False,
+            })
+            first_durations = [call.args[0] for call in sleep.call_args_list]
+            first_operations = [call[0] for call in self.calls]
+            sleep.reset_mock()
+            self.calls.clear()
+            onvif = await self.client.post("/onvif/service", content=body)
+            second_durations = [call.args[0] for call in sleep.call_args_list]
+        self.assertEqual(calibration.status_code, 200, calibration.text)
+        self.assertEqual(onvif.status_code, 200, onvif.text)
+        self.assertEqual(first_operations, [call[0] for call in self.calls])
+        self.assertEqual(first_durations, second_durations)
+        self.assertAlmostEqual(first_durations[0], 0.498 * 1.3)
 
     async def test_read_camera_position(self):
         with patch.object(proxy.httpx, "AsyncClient", self.fake):
@@ -553,8 +577,8 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 status = await client.post("/onvif/service", content=soap("GetStatus"))
                 coords = ET.fromstring(status.content).find(f".//{{{SCHEMA}}}Position/{{{SCHEMA}}}PanTilt")
                 self.assertEqual(coords.get("space"), proxy.ESTIMATED_POSITION_SPACE)
-                self.assertAlmostEqual(float(coords.get("x")), 0.4)
-                self.assertAlmostEqual(float(coords.get("y")), -0.25)
+                self.assertAlmostEqual(float(coords.get("x")), 0.2)
+                self.assertAlmostEqual(float(coords.get("y")), -0.125)
                 native = await client.post("/onvif/service", content=soap(
                     "ContinuousMove", '<t:Velocity><tt:PanTilt x="0.8" y="0"/></t:Velocity><t:Timeout>PT0.01S</t:Timeout>',
                 ))
@@ -562,8 +586,8 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.03)
                 await client.post("/onvif/service", content=soap("Stop"))
                 status = (await client.post("/calibration/status", json=account)).json()
-                self.assertAlmostEqual(status["pan"], 0.40625)
-                self.assertAlmostEqual(status["tilt"], -0.25)
+                self.assertAlmostEqual(status["pan"], 0.20625)
+                self.assertAlmostEqual(status["tilt"], -0.125)
                 other = await client.post("/onvif/service", content=soap("GotoPreset", "<t:PresetToken>other-8</t:PresetToken>"))
                 self.assertEqual(other.status_code, 200)
                 unknown = await client.post("/calibration/status", json=account)
