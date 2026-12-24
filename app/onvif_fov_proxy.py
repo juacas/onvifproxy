@@ -1303,6 +1303,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 logger.warning("[%s] No se comprueba la posición final: configura onvif_password para renovar la autenticación.", cam_name)
                 feedback = False
             feedback_target = None
+            feedback_axes = ()
             if feedback:
                 try:
                     feedback_scale = validate_fov_absolute(cfg.get("position_feedback_scale", cfg.get("fov_absolute")))
@@ -1319,6 +1320,16 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     position = parse_position(upstream_status, require_generic_space=True)
                 feedback_target = (position[0] + dx * feedback_scale["pan_units_per_fov"],
                                    position[1] + dy * feedback_scale["tilt_units_per_fov"])
+                feedback_axes = tuple(
+                    axis for axis, target, units_per_fov in zip(
+                        ("pan", "tilt"), feedback_target,
+                        (feedback_scale["pan_units_per_fov"], feedback_scale["tilt_units_per_fov"]),
+                        strict=True,
+                    )
+                    if abs(abs(target) - 1) <= 0.05 * abs(units_per_fov)
+                )
+                if not feedback_axes:
+                    feedback_target = None
 
             await perform_timed_fov_moves(
                 client, path, headers, security_header, profile_token, dx, dy, moves,
@@ -1331,8 +1342,14 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     actual = await settled_native_position(
                         client, path, headers, security_factory, profile_token, soap_namespace,
                     )
-                    errors = ((feedback_target[0] - actual[0]) / feedback_scale["pan_units_per_fov"],
-                              (feedback_target[1] - actual[1]) / feedback_scale["tilt_units_per_fov"])
+                    errors = tuple(
+                        (target - measured) / units_per_fov if axis in feedback_axes else 0.0
+                        for axis, target, measured, units_per_fov in zip(
+                            ("pan", "tilt"), feedback_target, actual,
+                            (feedback_scale["pan_units_per_fov"], feedback_scale["tilt_units_per_fov"]),
+                            strict=True,
+                        )
+                    )
                     distance = max(abs(value) for value in errors)
                     tolerance = 0.05 if "position_feedback_scale" in cfg else 0.20
                     logger.info("[%s] Posición final objetivo=%s medida=%s error FOV=(%+.3f, %+.3f)",
