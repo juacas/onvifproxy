@@ -87,3 +87,8 @@ cameras:
       grid_tilt_zero_position: -0.38633
       grid_tilt_degrees_per_unit: 50
       grid_tilt_scale_mode: fixed
+    ptz_limits:
+      pan_min: -0.067582
+      pan_max: 0.296753
+      tilt_min: -1.0
+      tilt_max: -0.613356
