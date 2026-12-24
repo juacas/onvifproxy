@@ -306,7 +306,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 502)
         self.assertIn("pudo moverse", response.json()["detail"])
         self.assertEqual([call[0] for call in self.calls], [
-            "GetStatus", "GetStatus", "GetStatus", "ContinuousMove", "Stop",
+            "GetStatus", "GetStatus", "GetStatus", "ContinuousMove", "Stop", "Stop",
         ])
 
     async def test_measure_fov_rejects_unstable_or_zero_displacement(self):
@@ -391,6 +391,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         app = proxy.create_camera_app("test", {
             "ip": "fake-camera", "proxy_port": 8211, "snapshot_url": "http://frigate/api/test/latest.jpg",
             "pan_seconds": 1.3, "tilt_seconds": 0.9, "speed": 0.8, "sequential_axes": True,
+            "position_feedback": False,
             "ptz_limits": {"pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.5, "tilt_max": 0.5},
             "fov_absolute": {"pan_units_per_fov": 1.0, "tilt_units_per_fov": 1.0},
         })
@@ -456,6 +457,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
     async def test_spherical_calibration_uses_native_tilt_and_sequential_moves(self):
         self.status_position = '<tt:Position><tt:PanTilt x="0" y="0"/></tt:Position>'
         config = {"ip": "camera", "proxy_port": 8211, "pan_seconds": 2.0, "tilt_seconds": 2.0,
+                  "position_feedback": False,
                   "ptz_model": "spherical", "ptz_limits": {
                       "pan_min": -1, "pan_max": 1, "tilt_min": -1, "tilt_max": 1},
                   "fov_absolute": {"pan_units_per_fov": 0.1, "tilt_units_per_fov": 0.1},
@@ -525,6 +527,58 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 result = await client.post("/calibration/status", json={"username": "u", "password": "p"})
         self.assertEqual(result.status_code, 200)
         self.assertTrue(result.json()["spherical_grid"]["lines"])
+
+    async def test_grid_uses_proxy_native_position_even_with_old_estimated_setting(self):
+        self.status_position = '<tt:Position><tt:PanTilt x="0.2" y="0.3"/></tt:Position>'
+        config = {"ip": "camera", "proxy_port": 8210,
+                  "spherical_ptz": {"hfov_degrees": 80, "vfov_degrees": 70,
+                                    "tilt_zero_position": 1, "tilt_degrees_per_unit": -30,
+                                    "grid_position_source": "estimated", "grid_tilt_zero_position": 0.8,
+                                    "grid_tilt_degrees_per_unit": 60}}
+        app = proxy.create_camera_app("test", config)
+        account = {"username": "u", "password": "p"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                 patch.object(proxy, "save_camera_grid_calibration") as save:
+                status = (await client.post("/calibration/status", json=account)).json()
+                grid = status["spherical_grid"]
+                self.assertEqual((status["pan"], status["tilt"]), (0.2, 0.3))
+                self.assertEqual((grid["pan_position"], grid["tilt_position"]), (0.2, 0.3))
+                self.assertEqual(grid["position_source"], "native")
+                self.assertEqual(grid["tilt_zero_position"], 1)
+                self.assertAlmostEqual(grid["tilt_degrees"], 21)
+                soap = (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}"><s:Body>'
+                        '<t:GetStatus><t:ProfileToken>profile_1</t:ProfileToken></t:GetStatus>'
+                        '</s:Body></s:Envelope>')
+                proxied = await client.post("/onvif/service", content=soap)
+                self.assertEqual(proxied.status_code, 200)
+                vector = ET.fromstring(proxied.content).find(f".//{{{SCHEMA}}}Position/{{{SCHEMA}}}PanTilt")
+                self.assertEqual((float(vector.get("x")), float(vector.get("y"))),
+                                 (grid["pan_position"], grid["tilt_position"]))
+                mark = await client.post("/calibration/grid/horizon", json=account)
+                self.assertEqual(mark.status_code, 200, mark.text)
+                self.assertEqual(mark.json()["position_source"], "native")
+                self.assertEqual(save.call_args.args[1], {"grid_reference_preset": None,
+                                 "grid_tilt_zero_position": 0.3, "grid_tilt_scale_mode": "fixed",
+                                 "grid_tilt_degrees_per_unit": -30})
+                grid = (await client.post("/calibration/status", json=account)).json()["spherical_grid"]
+                self.assertAlmostEqual(grid["tilt_degrees"], 0)
+
+    def test_config_allows_legacy_estimated_grid_with_native_proxy_position(self):
+        content = '''cameras:
+  test:
+    ip: camera
+    proxy_port: 8210
+    spherical_ptz:
+      hfov_degrees: 80
+      vfov_degrees: 70
+      tilt_zero_position: 1
+      tilt_degrees_per_unit: -30
+      grid_position_source: estimated
+      grid_tilt_zero_position: 0.8
+      grid_tilt_degrees_per_unit: 60
+'''
+        self.assertIn("test", proxy.validate_config_document(content))
 
     async def test_grid_tracks_native_pan_and_tilt_and_reuses_geometry_for_pan(self):
         self.status_positions = [
@@ -603,10 +657,14 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(marked.status_code, 200, marked.text)
                 self.assertAlmostEqual(marked.json()["position"], 0.2)
                 saved = save.call_args.args[1]
-                self.assertEqual(saved["grid_position_source"], "estimated")
+                self.assertEqual(saved["grid_reference_preset"], "pos1")
+                self.assertNotIn("grid_position_source", saved)
+                self.assertEqual(saved["grid_tilt_scale_mode"], "fov")
                 self.assertEqual(saved["grid_tilt_degrees_per_unit"], 60)
                 level = (await client.post("/calibration/status", json=account)).json()["spherical_grid"]
                 self.assertAlmostEqual(level["tilt_degrees"], 0)
+                self.assertEqual(level["tilt_scale_mode"], "fov")
+                self.assertEqual(level["tilt_degrees_per_unit"], 60)
                 self.assertEqual((await client.post("/calibration/move", json=move)).status_code, 200)
                 raised = (await client.post("/calibration/status", json=account)).json()["spherical_grid"]
                 self.assertAlmostEqual(raised["tilt_degrees"], 12)
@@ -618,16 +676,18 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
             path = Path(directory) / "cameras.yaml"
             path.write_text("cameras:\n  test:\n    spherical_ptz:\n      tilt_zero_position: 1.0 # native horizon\n", encoding="utf-8")
             with patch.object(proxy, "CONFIG_PATH", str(path)):
-                proxy.save_camera_grid_calibration("test", {"grid_position_source": "estimated", "grid_tilt_zero_position": 0.2})
+                proxy.save_camera_grid_calibration("test", {"grid_reference_preset": "pos1", "grid_tilt_zero_position": 0.2})
             content = path.read_text(encoding="utf-8")
             self.assertIn("# native horizon", content)
             settings = proxy.yaml.safe_load(content)["cameras"]["test"]["spherical_ptz"]
             self.assertEqual(settings["tilt_zero_position"], 1)
             self.assertEqual(settings["grid_tilt_zero_position"], 0.2)
+            self.assertNotIn("grid_position_source", settings)
 
     async def test_spherical_pan_is_clamped_to_configured_limit(self):
         self.status_position = '<tt:Position><tt:PanTilt x="0.49" y="0"/></tt:Position>'
         config = {"ip": "camera", "proxy_port": 8211, "pan_seconds": 2.0,
+                  "position_feedback": False,
                   "ptz_model": "spherical", "ptz_limits": {
                       "pan_min": -0.5, "pan_max": 0.5, "tilt_min": -1, "tilt_max": 1},
                   "fov_absolute": {"pan_units_per_fov": 0.1, "tilt_units_per_fov": 0.1},
@@ -1188,6 +1248,19 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                     loaded = await client.get("/calibration/fov-absolute")
                     self.assertEqual(loaded.status_code, 200)
                     self.assertEqual(loaded.json()["fov_absolute"], scales)
+                    precise = {"pan_units_per_fov": -0.2, "tilt_units_per_fov": 0.1}
+                    both = await client.post("/calibration/fov-absolute", json={
+                        "username": "u", "password": "p", "fov_absolute": scales,
+                        "position_feedback_scale": precise,
+                    })
+                    self.assertEqual(both.status_code, 200, both.text)
+                    self.assertEqual(config["position_feedback_scale"], precise)
+                    self.assertEqual(proxy.yaml.safe_load(path.read_text())["cameras"]["test"]["position_feedback_scale"], precise)
+                    cleared = await client.post("/calibration/fov-absolute", json={
+                        "username": "u", "password": "p", "fov_absolute": scales,
+                    })
+                    self.assertEqual(cleared.status_code, 200, cleared.text)
+                    self.assertNotIn("position_feedback_scale", config)
                     invalid = await client.post("/calibration/fov-absolute", json={
                         "username": "u", "password": "p",
                         "fov_absolute": {"pan_units_per_fov": 0, "tilt_units_per_fov": 1},

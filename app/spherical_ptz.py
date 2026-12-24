@@ -42,14 +42,15 @@ def validate_spherical_config(cfg):
     result["position_source"] = cfg.get("position_source", "native")
     if result["position_source"] not in ("native", "estimated"):
         raise ValueError("spherical_ptz.position_source debe ser native o estimated.")
-    result["grid_position_source"] = cfg.get("grid_position_source", result["position_source"])
-    if result["grid_position_source"] not in ("native", "estimated"):
-        raise ValueError("spherical_ptz.grid_position_source debe ser native o estimated.")
-    same_source = result["grid_position_source"] == result["position_source"]
     result["grid_tilt_zero_position"] = number(
-        "grid_tilt_zero_position", result["tilt_zero_position"] if same_source else None)
+        "grid_tilt_zero_position", result["tilt_zero_position"])
     result["grid_tilt_degrees_per_unit"] = number(
-        "grid_tilt_degrees_per_unit", result["tilt_degrees_per_unit"] if same_source else None)
+        "grid_tilt_degrees_per_unit", result["tilt_degrees_per_unit"])
+    result["grid_tilt_scale_mode"] = cfg.get("grid_tilt_scale_mode", "fixed")
+    if result["grid_tilt_scale_mode"] not in ("fixed", "fov"):
+        raise ValueError("spherical_ptz.grid_tilt_scale_mode debe ser fixed o fov.")
+    if result["grid_tilt_scale_mode"] == "fov":
+        result["grid_tilt_degrees_per_unit"] = result["vfov_degrees"] * (-1 if result["tilt_invert"] else 1)
     if result["grid_tilt_degrees_per_unit"] == 0:
         raise ValueError("spherical_ptz.grid_tilt_degrees_per_unit no puede ser cero.")
     if not 0 <= result["cx"] <= 1 or not 0 <= result["cy"] <= 1:
@@ -62,7 +63,7 @@ def validate_spherical_config(cfg):
 def tilt_radians(cfg, position):
     angle = math.radians((position - cfg["tilt_zero_position"]) * cfg["tilt_degrees_per_unit"])
     if not math.isfinite(angle) or not -math.pi / 2 < angle < math.pi / 2:
-        raise ValueError("La inclinación calibrada debe estar entre -90 y 90 grados.")
+        raise ValueError("La inclinación calculada debe estar entre -90 y 90 grados; revisa el horizonte y la escala de tilt.")
     return angle
 
 

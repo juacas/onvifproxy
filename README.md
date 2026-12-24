@@ -262,6 +262,27 @@ If the camera overshoots or undershoots:
 | `AbsoluteMove` | With a reference preset configured, the proxy treats the PanTilt target as FOV coordinates and emulates the displacement from the current estimate. If the estimate has no origin, the proxy recalls the preset and waits for `IDLE` first. Cameras using native coordinates receive the request directly, with clamping when PTZ limits are configured. |
 | `GotoPreset` | With limits, the proxy requests `GetPresets` for the supplied profile using the incoming authentication. It forwards the recall if the camera supplies valid coordinates inside the configured range for that preset. The check covers the reported destination. |
 
+When a camera reports native absolute positions and has `fov_absolute`, the
+proxy checks the position before and after each emulated FOV movement. It waits
+for stable readings, sends another `Stop` if the camera still reports moving,
+and applies at most two corrections of at most 0.1 FOV per axis. It stops and
+returns an error if position does not stabilize, `Stop` is not confirmed, the
+error does not improve, or the remaining error exceeds the tolerance. The
+check requires fresh ONVIF authentication: for forwarded WS-Security requests,
+configure the camera's `onvif_password` in `secrets.yaml`. Estimated positions
+are not used to verify themselves. Set `position_feedback: false` per camera
+to disable the check.
+
+`position_feedback_scale` contains signed native position units per FOV for
+predicting the destination. The quick FOV measurement saves it separately from
+`fov_absolute`, whose additional 1.5 safety factor is used for limits. With a
+measured feedback scale the correction tolerance is 0.05 FOV. If it is absent,
+the proxy uses the potentially conservative `fov_absolute` as an approximation
+and a wider 0.20 FOV tolerance; recalibrate both axes to improve the target.
+Motor speed, position reliability, backlash, latency and the FOV calibration
+affect the result. A repeated `Stop` is not a guarantee against a physical
+overrun if the camera or network does not respond.
+
 With limits active, the proxy rejects `GotoHomePosition` and `GeoMove`.
 It also rejects signed `RelativeMove` and `ContinuousMove` requests that
 require emulation, and signed `AbsoluteMove` requests that require rewriting.
@@ -331,16 +352,18 @@ allowing the geometry to be inspected before enabling spherical movement. The
 pan reading is relative to the configured or estimated position reference,
 not a compass bearing.
 
-If the native tilt coordinate does not change, the grid can use the estimated
-position independently of the movement model. First recall the configured
-reference preset, then move the camera until the real horizon crosses the
-optical center. Once the camera is stationary, press **Marcar horizonte actual**
-under the video. This saves the estimated horizon relative to the reference
-preset and uses the configured vertical FOV to convert subsequent estimated
-movement to angles. It does not change `tilt_zero_position` or the source used
-by the spherical movement model. Recall the reference preset again if the
-estimate becomes unknown. The displayed alignment is approximate and can drift
-with motor timing, incorrect FOV or moves made outside the proxy.
+The grid uses the same absolute position the proxy publishes: the camera's
+native ONVIF position when available, or its estimate when
+`position_reference_preset` is configured for unreliable native coordinates.
+For an estimated position, first recall the configured reference preset. Move
+the camera until the real horizon crosses the optical center and, once it is
+stationary, press **Marcar horizonte actual** under the video. The saved horizon
+uses the same coordinate space as the proxy's position. Native coordinates use
+the configured `tilt_degrees_per_unit`; estimated coordinates use the current
+vertical FOV and enable `grid_tilt_scale_mode: fov`. This does not change the
+calibration or source used by the spherical movement model. If the estimate
+becomes unknown, recall its reference preset. Estimates can drift with motor
+timing, incorrect FOV or moves made outside the proxy.
 
 Example structure (replace every calibration value with measurements for the
 camera; these values are not defaults or recommendations):
@@ -375,19 +398,20 @@ cameras:
 optical axis is level. `tilt_degrees_per_unit` is the signed number of degrees
 per native ONVIF coordinate unit. Measure both using a level reference and a
 second known elevation; generic ONVIF coordinates are not automatically degrees.
-The grid also uses native coordinates by default, even if the calibration panel
-shows an estimated position. The status under the video displays its source,
+The grid uses the same coordinates displayed by the calibration panel and
+published by the proxy. The status under the video displays their source,
 the tilt coordinate and the configured horizon coordinate. Pan meridians use
 `fov_absolute.pan_units_per_fov` to track changes in native pan; without that
 scale they remain relative to the center of the image.
 
 If native positions are unreliable and `position_reference_preset` is set,
-`spherical_ptz.position_source: estimated` explicitly switches the grid and
-spherical calculation to the proxy's estimated FOV coordinates. In that mode
+`spherical_ptz.position_source: estimated` explicitly switches the spherical
+movement calculation to the proxy's estimated FOV coordinates. In that mode
 `tilt_zero_position` is measured in estimated FOV units from the reference preset,
 and `tilt_degrees_per_unit` is degrees per full vertical FOV; native values must
-be recalibrated for those different units. The grid disappears if the reference
-is unknown. Estimates drift and cannot track movement sent directly to the camera.
+be recalibrated for those different units. The grid independently follows the
+proxy position and disappears if an estimated reference is unknown. A stored
+grid horizon from a different coordinate space is not reused as a native value.
 
 The model requires current native `GetStatus` pan/tilt coordinates, calibrated
 `ptz_limits` and signed `fov_absolute` scales. To validate a forwarded ONVIF

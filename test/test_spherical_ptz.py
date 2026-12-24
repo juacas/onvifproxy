@@ -67,3 +67,22 @@ class SphericalProjectionTests(unittest.TestCase):
         cfg = dict(self.cfg, k1=-100)
         with self.assertRaises(ValueError):
             unproject(cfg, 1, 1, 0)
+
+    def test_estimated_grid_scale_can_follow_vertical_fov(self):
+        source = {"hfov_degrees": 70, "vfov_degrees": 80, "tilt_zero_position": 1,
+                  "tilt_degrees_per_unit": -90, "grid_position_source": "estimated",
+                  "grid_tilt_zero_position": 0.8, "grid_tilt_degrees_per_unit": 60}
+        fixed = validate_spherical_config(source)
+        automatic = validate_spherical_config({**source, "grid_tilt_scale_mode": "fov"})
+        inverted = validate_spherical_config({**source, "grid_tilt_scale_mode": "fov", "tilt_invert": True})
+        self.assertEqual(fixed["grid_tilt_degrees_per_unit"], 60)
+        self.assertEqual(automatic["grid_tilt_degrees_per_unit"], 80)
+        self.assertEqual(inverted["grid_tilt_degrees_per_unit"], -80)
+
+    def test_pan_curve_compresses_near_vertical_orientation(self):
+        cfg = dict(self.cfg, k1=0, k2=0, k3=0)
+        def span(tilt):
+            left = project(cfg, math.radians(-30), tilt, tilt)
+            right = project(cfg, math.radians(30), tilt, tilt)
+            return right[0] - left[0]
+        self.assertLess(span(math.radians(-88.2)), span(math.radians(-82.2)) / 3)

@@ -114,9 +114,9 @@ class PTZOverlayRenderer {
     if (this.target) {
       const delta = this.pixelToPTZDelta(this.target.x, this.target.y);
       if (delta) {
-        this.curve(50, t => [delta.pan * (1 - t), delta.elevation], "rgba(255,193,7,0.95)", 2.5);
-        this.curve(40, t => [0, delta.elevation - delta.tilt * t], "rgba(255,82,82,0.95)", 2.5);
-        const mid = this.sphericalToPixel(0, delta.elevation);
+        this.curve(50, t => [delta.pan * t, this.tilt], "rgba(255,193,7,0.95)", 2.5);
+        this.curve(40, t => [delta.pan, this.tilt + delta.tilt * t], "rgba(255,82,82,0.95)", 2.5);
+        const mid = this.sphericalToPixel(delta.pan, this.tilt);
         ctx.fillStyle = "#ffc107"; ctx.beginPath(); ctx.arc(this.target.x * rect.width, this.target.y * rect.height, 5, 0, 2 * Math.PI); ctx.fill();
         if (mid) { ctx.fillStyle = "#ff5252"; ctx.beginPath(); ctx.arc(mid.u * rect.width, mid.v * rect.height, 4, 0, 2 * Math.PI); ctx.fill(); }
         ctx.fillStyle = "white";

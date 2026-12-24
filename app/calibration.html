@@ -85,7 +85,7 @@
       <div class="viewfinder"><video id="current" autoplay muted playsinline aria-label="Vídeo en directo; haz clic para mover"></video><canvas id="spherical-grid" aria-hidden="true" hidden></canvas><div id="live-crosshair" class="crosshair" aria-hidden="true" hidden></div></div>
       <label class="checkbox-option"><input id="show-grid" type="checkbox" checked> Mostrar rejilla esférica</label>
       <button id="mark-horizon" type="button">Marcar horizonte actual</button>
-      <p>Vuelve primero al preset de referencia. Después sitúa el horizonte real en el centro óptico y pulsa «Marcar horizonte actual».</p>
+      <p>Sitúa el horizonte real en el centro óptico y pulsa «Marcar horizonte actual». Si la posición es estimada, vuelve primero al preset de referencia.</p>
       <p id="grid-status" role="status"></p>
       <p id="stream-status" role="status" aria-live="polite"></p>
       <button id="refresh" type="button">Reconectar vídeo</button>
@@ -972,7 +972,12 @@
       const previewInfo = !sphericalMotionEnabled || grid.position_source !== grid.motion_position_source
         ? " La trayectoria dibujada es una previsión geométrica y puede diferir del movimiento configurado."
         : " La previsión no incluye los recortes por límites PTZ.";
-      $("grid-status").textContent = `Inclinación: ${grid.tilt_degrees.toFixed(1)}° (tilt ${source}: ${grid.tilt_position.toFixed(4)}; horizonte: ${grid.tilt_zero_position}). Movimiento: ${sphericalMotionEnabled ? "esférico" : "básico"}.${panInfo}${previewInfo}`;
+      const poleInfo = Math.abs(grid.tilt_degrees) >= 80
+        ? " La inclinación calculada está cerca de ±90°: las curvas de pan se comprimen. Comprueba el horizonte y la escala vertical." : "";
+      const fixedScaleInfo = grid.position_source === "estimated" && grid.tilt_scale_mode === "fixed" &&
+          Math.abs(Math.abs(grid.tilt_degrees_per_unit) - grid.intrinsics.vfov_degrees) > 0.1
+        ? ` La escala fija de tilt es ${grid.tilt_degrees_per_unit}°/FOV; VFOV es ${grid.intrinsics.vfov_degrees}°.` : "";
+      $("grid-status").textContent = `Inclinación: ${grid.tilt_degrees.toFixed(1)}° (tilt ${source}: ${grid.tilt_position.toFixed(4)}; horizonte: ${grid.tilt_zero_position}). Movimiento: ${sphericalMotionEnabled ? "esférico" : "básico"}.${panInfo}${previewInfo}${fixedScaleInfo}${poleInfo}`;
     }
     $("show-grid").addEventListener("change", () => {
       if (!$('show-grid').checked) { $("spherical-grid").hidden = true; $("live-crosshair").hidden = $("current").readyState < 2; }
@@ -990,7 +995,7 @@
         }));
         await response.json();
         await readPosition();
-        status("Horizonte guardado para la rejilla estimada.");
+        status("Horizonte guardado para la posición utilizada por el proxy.");
       } catch (error) {
         $("grid-status").textContent = `No se pudo marcar el horizonte: ${error.message}`;
         status(`No se pudo marcar el horizonte: ${error.message}`, true);
@@ -1474,10 +1479,14 @@
           pan_units_per_fov: measuredScales.pan.maximum * 1.5 * Math.sign(measuredScales.pan.units_per_fov),
           tilt_units_per_fov: measuredScales.tilt.maximum * 1.5 * Math.sign(measuredScales.tilt.units_per_fov)
         };
+        const position_feedback_scale = {
+          pan_units_per_fov: measuredScales.pan.maximum * Math.sign(measuredScales.pan.units_per_fov),
+          tilt_units_per_fov: measuredScales.tilt.maximum * Math.sign(measuredScales.tilt.units_per_fov)
+        };
         measureStatus("Guardando escalas medidas...");
         const response = await check(await fetch("/calibration/fov-absolute", {
           method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({...credentials(), fov_absolute})
+          body: JSON.stringify({...credentials(), fov_absolute, position_feedback_scale})
         }));
         const saved = await response.json();
         savedScalesChanged = true;
