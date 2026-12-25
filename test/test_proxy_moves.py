@@ -214,6 +214,7 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
 
         config = {
             "ip": "fake-camera", "proxy_port": 8211, "sequential_axes": sequential,
+            "position_feedback": False,
             "ptz_limits": limits if limits is not None else {
                 "pan_min": -0.5, "pan_max": 0.5, "tilt_min": -0.5, "tilt_max": 0.5,
             },

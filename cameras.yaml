@@ -6,7 +6,7 @@ cameras:
     onvif_port: 80
     ptz_path: /onvif/ptz_service
     pan_seconds: 2.2          # Segundos para recorrer 1 FOV horizontal completo
-    tilt_seconds: 2.2        # Segundos para recorrer 1 FOV vertical completo
+    tilt_seconds: 3.25       # Segundos para recorrer 1 FOV vertical completo
     speed: 1                # Velocidad del motor (0.1 a 1.0)
     sequential_axes: true    # La nomi no ejecuta pan y tilt simultáneamente
     position_reference_preset: pos1
@@ -19,6 +19,21 @@ cameras:
     fov_absolute:
       pan_units_per_fov: -0.25
       tilt_units_per_fov: 0.25
+    spherical_ptz:
+      hfov_degrees: 80
+      vfov_degrees: 80
+      tilt_zero_position: 1.0
+      tilt_degrees_per_unit: -30
+      cx: 0.5                 # optical center as fractions of image width/height
+      cy: 0.5
+      k1: 0.0
+      k2: 0.0
+      k3: 0.0
+      tilt_invert: false      # invert the tilt motor command if required
+      settle_seconds: 0.3     # pause after stopping pan, before starting tilt
+      grid_step_degrees: 20
+      grid_tilt_zero_position: 0.8
+      grid_tilt_degrees_per_unit: 37.0
   c211:
     proxy_port: 8211
     ip: "c211.local"      # IP de tu Tapo C211
@@ -45,7 +60,7 @@ cameras:
     ip: "c210.local"      # Ajusta a la IP real de tu Tapo C210
     onvif_port: 2020
     pan_seconds: 2.0
-    tilt_seconds: 2.0
+    tilt_seconds: 1.2
     speed: 0.8
     sequential_axes: true     # La C210 no ejecuta pan y tilt simult  neamente
     snapshot_url: "http://frigate.local:5000/api/c210/latest.jpg"
@@ -56,8 +71,24 @@ cameras:
     fov_absolute:
       pan_units_per_fov: -0.6990449999999999
       tilt_units_per_fov: 2.9121900000000007
+    spherical_ptz:
+      hfov_degrees: 80
+      vfov_degrees: 70
+      tilt_zero_position: -0.38633
+      tilt_degrees_per_unit: -45
+      cx: 0.5                 # optical center as fractions of image width/height
+      cy: 0.5
+      k1: 0.0
+      k2: 0.0
+      k3: 0.0
+      tilt_invert: false      # invert the tilt motor command if required
+      settle_seconds: 0.3     # pause after stopping pan, before starting tilt
+      grid_step_degrees: 10
+      grid_tilt_zero_position: -0.38633
+      grid_tilt_degrees_per_unit: 50
+      grid_tilt_scale_mode: fixed
     ptz_limits:
-      pan_min: -0.10046
-      pan_max: 0.305275
+      pan_min: -0.067582
+      pan_max: 0.296753
       tilt_min: -1.0
-      tilt_max: -0.998627
+      tilt_max: -0.613356

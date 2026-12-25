@@ -23,10 +23,11 @@
     video { display: block; width: 100%; height: auto; background: #0a1119; border-radius: .35rem; }
     #current { cursor: crosshair; }
     .viewfinder { position: relative; }
+    #spherical-grid { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     .crosshair { position: absolute; inset: 0; pointer-events: none; }
     .crosshair::before, .crosshair::after { content: ""; position: absolute; background: rgba(255,255,255,.8); box-shadow: 0 0 2px #000; }
-    .crosshair::before { left: 50%; top: 0; bottom: 0; width: 1px; }
-    .crosshair::after { top: 50%; left: 0; right: 0; height: 1px; }
+    .crosshair::before { left: var(--optical-x, 50%); top: 0; bottom: 0; width: 1px; }
+    .crosshair::after { top: var(--optical-y, 50%); left: 0; right: 0; height: 1px; }
     .ptz { display: grid; grid-template-columns: repeat(3, 1fr); gap: .4rem; margin: 1rem 0; }
     .ptz button { min-height: 3rem; }
     .calibration-block { margin: 1.5rem 0; }
@@ -81,7 +82,11 @@
     <div class="panel">
       <h2>Vídeo en directo</h2>
       <p>Haz clic en la imagen para mover ese punto hacia el centro, con un desplazamiento de hasta medio FOV por eje.</p>
-      <div class="viewfinder"><video id="current" autoplay muted playsinline aria-label="Vídeo en directo; haz clic para mover"></video><div id="live-crosshair" class="crosshair" aria-hidden="true" hidden></div></div>
+      <div class="viewfinder"><video id="current" autoplay muted playsinline aria-label="Vídeo en directo; haz clic para mover"></video><canvas id="spherical-grid" aria-hidden="true" hidden></canvas><div id="live-crosshair" class="crosshair" aria-hidden="true" hidden></div></div>
+      <label class="checkbox-option"><input id="show-grid" type="checkbox" checked> Mostrar rejilla esférica</label>
+      <button id="mark-horizon" type="button">Marcar horizonte actual</button>
+      <p>Sitúa el horizonte real en el centro óptico y pulsa «Marcar horizonte actual». Si la posición es estimada, vuelve primero al preset de referencia.</p>
+      <p id="grid-status" role="status"></p>
       <p id="stream-status" role="status" aria-live="polite"></p>
       <button id="refresh" type="button">Reconectar vídeo</button>
       <section class="calibration-block" aria-label="Calibración">
@@ -117,13 +122,6 @@
           <p id="preset-status" role="status" hidden></p>
           <p>Con límites, el movimiento FOV requiere medir y guardar las escalas FOV. Hasta entonces se rechaza; el formulario AbsoluteMove sigue disponible.</p>
           <p>Los límites son estimados: el retraso de Stop, la inercia o una escala incorrecta pueden hacer que la cámara los sobrepase.</p>
-          <form id="absolute-form">
-            <p>Destino absoluto (−1 a 1)</p>
-            <label>Pan <input id="absolute-pan" type="number" min="-1" max="1" step="any" required></label>
-            <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
-            <p><button type="submit">Mover a coordenadas</button></p>
-          </form>
-          <p>Con un preset de referencia configurado, el destino se expresa en FOV desde ese preset.</p>
         </div>
         <div id="fov-panel" role="tabpanel" aria-labelledby="fov-tab" hidden>
           <h3>Medición rápida de escalas FOV</h3>
@@ -261,12 +259,26 @@
         <button type="button" data-x="1" data-y="0" aria-label="Derecha">→</button>
         <span></span><button type="button" data-x="0" data-y="-1" aria-label="Abajo">↓</button><span></span>
       </div>
+      <label>Preset de posición
+        <select id="ptz-preset" disabled><option value="">Detecta un perfil ONVIF</option></select>
+      </label>
+      <p><button id="ptz-load-presets" type="button" disabled>Actualizar presets</button>
+      <button id="ptz-goto-preset" type="button" disabled>Ir al preset</button></p>
+      <p id="ptz-preset-status" role="status" aria-live="polite"></p>
+      <form id="absolute-form">
+        <p>Destino absoluto (−1 a 1)</p>
+        <label>Pan <input id="absolute-pan" type="number" min="-1" max="1" step="any" required></label>
+        <label>Tilt <input id="absolute-tilt" type="number" min="-1" max="1" step="any" required></label>
+        <p><button type="submit">Mover a coordenadas</button></p>
+      </form>
+      <p>Con un preset de referencia configurado, el destino se expresa en FOV desde ese preset.</p>
       <h2>Posición ONVIF</h2>
       <p id="position" aria-live="polite">Pan: — · Tilt: —</p>
       <p id="camera-move-status" aria-live="polite">Estado comunicado por la cámara: —</p>
       <button id="read-position" type="button">Consultar posición</button>
     </div>
   </section>
+  <script src="/calibration/ptz-overlay.js"></script>
   <script>
     "use strict";
     const $ = id => document.getElementById(id);
@@ -664,6 +676,8 @@
       updatePtzMode();
       updateYamlSave();
       updateOnvifForm();
+      updatePtzPresetControls();
+      if (!value) void refreshSphericalGrid();
     }
     async function check(response) {
       if (!response.ok) {
@@ -689,6 +703,7 @@
       $("profile").replaceChildren(new Option("Detecta los perfiles de la cámara", ""));
       $("profile").disabled = true;
       clearOnvifPresets();
+      clearPtzPresets();
     }
     for (const id of ["username", "password"]) {
       $(id).addEventListener("input", clearProfiles);
@@ -728,7 +743,9 @@
       } catch (error) {
         status(error.message, true);
       } finally {
-        if (select.value !== previous) select.dispatchEvent(new Event("input"));
+        if (select.value !== previous || (select.value && ptzPresetsProfile !== select.value)) {
+          select.dispatchEvent(new Event("input"));
+        }
         setBusy(false);
       }
     });
@@ -778,6 +795,74 @@
       $("onvif-preset").replaceChildren(new Option("Carga los presets del perfil", ""));
     }
     $("profile").addEventListener("input", clearOnvifPresets);
+    let ptzPresetsProfile = null;
+    function updatePtzPresetControls() {
+      const selectedProfile = $("profile").value;
+      const ready = Boolean(selectedProfile) && ptzPresetsProfile === selectedProfile;
+      $("ptz-preset").disabled = busy || !ready || $("ptz-preset").options.length <= 1;
+      $("ptz-load-presets").disabled = busy || !selectedProfile;
+      $("ptz-goto-preset").disabled = busy || !ready || !$("ptz-preset").value;
+    }
+    function clearPtzPresets() {
+      ptzPresetsProfile = null;
+      $("ptz-preset").replaceChildren(new Option("Detecta un perfil ONVIF", ""));
+      $("ptz-preset-status").textContent = "";
+      $("ptz-preset-status").classList.remove("error");
+      updatePtzPresetControls();
+    }
+    $("profile").addEventListener("input", () => {
+      clearPtzPresets();
+      setTimeout(() => { if (!busy && $("profile").value) void loadPtzPresets(); }, 0);
+    });
+    $("ptz-preset").addEventListener("change", updatePtzPresetControls);
+    $("ptz-load-presets").addEventListener("click", loadPtzPresets);
+    async function ptzPresetRequest(payload) {
+      const response = await check(await fetch("/calibration/onvif", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(payload),
+      }));
+      const result = await response.json();
+      if (result.error) throw new Error(result.error);
+      return result;
+    }
+    async function loadPtzPresets() {
+      if (busy) return;
+      const feedback = $("ptz-preset-status");
+      try {
+        const account = credentials();
+        clearPtzPresets();
+        feedback.classList.remove("error");
+        feedback.textContent = "Consultando presets de la cámara...";
+        setBusy(true);
+        const result = await ptzPresetRequest({...account, operation: "GetPresets"});
+        ptzPresetsProfile = account.profile;
+        $("ptz-preset").replaceChildren(new Option("Selecciona un preset", ""));
+        for (const {token, name} of result.presets) {
+          $("ptz-preset").add(new Option(name && name !== token ? `${name} (${token})` : token, token));
+        }
+        feedback.textContent = result.presets.length ? "Presets de la cámara cargados." : "El perfil no tiene presets.";
+      } catch (error) {
+        feedback.textContent = error.message;
+        feedback.classList.add("error");
+      } finally { setBusy(false); }
+    }
+    $("ptz-goto-preset").addEventListener("click", async () => {
+      if (busy) return;
+      const feedback = $("ptz-preset-status");
+      try {
+        const account = credentials();
+        const token = $("ptz-preset").value;
+        if (!token || ptzPresetsProfile !== account.profile) throw new Error("Selecciona un preset del perfil actual.");
+        feedback.classList.remove("error");
+        feedback.textContent = "Enviando movimiento al preset...";
+        setBusy(true);
+        await ptzPresetRequest({...account, operation: "GotoPreset", preset_token: token});
+        feedback.textContent = "Preset enviado; la cámara puede seguir moviéndose.";
+      } catch (error) {
+        feedback.textContent = error.message;
+        feedback.classList.add("error");
+      } finally { setBusy(false); }
+    });
     $("onvif-operation").addEventListener("change", updateOnvifForm);
     updateOnvifForm();
     $("onvif-form").addEventListener("submit", async event => {
@@ -845,7 +930,91 @@
         ? `Proxy: ${format(effective)}${differs ? ` | ${raw}` : ""}`
         : raw || "Estado de la cámara no disponible.";
     }
+    let sphericalEnabled = false;
+    let sphericalMotionEnabled = false;
+    let gridUpdating = false;
+    const hud = new PTZOverlayRenderer($("spherical-grid"));
+    let positionRequestSequence = 0;
+    async function updateProjectionMode() {
+      try {
+        const response = await check(await fetch("/calibration/projection", {cache: "no-store"}));
+        const projection = await response.json();
+        sphericalEnabled = projection.spherical;
+        sphericalMotionEnabled = projection.ptz_model === "spherical";
+        if (!sphericalEnabled) {
+          $("spherical-grid").hidden = true;
+          $("live-crosshair").hidden = $("current").readyState < 2;
+          $("live-crosshair").style.removeProperty("--optical-x");
+          $("live-crosshair").style.removeProperty("--optical-y");
+          $("grid-status").textContent = "Configura spherical_ptz para mostrar la rejilla.";
+        } else {
+          $("grid-status").textContent = "Introduce credenciales y selecciona un perfil para calcular la rejilla.";
+        }
+      } catch (_) { sphericalEnabled = false; $("spherical-grid").hidden = true; }
+    }
+    function renderSphericalGrid(position) {
+      const canvas = $("spherical-grid");
+      const grid = position.spherical_grid;
+      if (!grid || !$('show-grid').checked) {
+        canvas.hidden = true;
+        $("live-crosshair").hidden = $("current").readyState < 2;
+        if (position.spherical_grid_error) $("grid-status").textContent = `Rejilla no disponible: ${position.spherical_grid_error}`;
+        return;
+      }
+      canvas.hidden = false;
+      $("live-crosshair").hidden = true;
+      if (busy) hud.setTarget(null, null);
+      hud.setGeometry(grid.intrinsics, grid.tilt_degrees * Math.PI / 180,
+                      grid.pan_degrees === null ? null : grid.pan_degrees * Math.PI / 180);
+      hud.render();
+      const source = grid.position_source === "estimated" ? "estimada" : "ONVIF nativa";
+      const panInfo = grid.pan_tracks ? "" : " Configura la escala FOV de pan para desplazar los meridianos.";
+      const previewInfo = !sphericalMotionEnabled || grid.position_source !== grid.motion_position_source
+        ? " La trayectoria dibujada es una previsión geométrica y puede diferir del movimiento configurado."
+        : " La previsión no incluye los recortes por límites PTZ.";
+      const poleInfo = Math.abs(grid.tilt_degrees) >= 80
+        ? " La inclinación calculada está cerca de ±90°: las curvas de pan se comprimen. Comprueba el horizonte y la escala vertical." : "";
+      const fixedScaleInfo = grid.position_source === "estimated" && grid.tilt_scale_mode === "fixed" &&
+          Math.abs(Math.abs(grid.tilt_degrees_per_unit) - grid.intrinsics.vfov_degrees) > 0.1
+        ? ` La escala fija de tilt es ${grid.tilt_degrees_per_unit}°/FOV; VFOV es ${grid.intrinsics.vfov_degrees}°.` : "";
+      $("grid-status").textContent = `Inclinación: ${grid.tilt_degrees.toFixed(1)}° (tilt ${source}: ${grid.tilt_position.toFixed(4)}; horizonte: ${grid.tilt_zero_position}). Movimiento: ${sphericalMotionEnabled ? "esférico" : "básico"}.${panInfo}${previewInfo}${fixedScaleInfo}${poleInfo}`;
+    }
+    $("show-grid").addEventListener("change", () => {
+      if (!$('show-grid').checked) { $("spherical-grid").hidden = true; $("live-crosshair").hidden = $("current").readyState < 2; }
+      else void refreshSphericalGrid();
+    });
+    $("mark-horizon").addEventListener("click", async () => {
+      if (busy) return;
+      try {
+        const account = credentials();
+        setBusy(true);
+        $("grid-status").textContent = "Guardando la posición del horizonte...";
+        const response = await check(await fetch("/calibration/grid/horizon", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify(account),
+        }));
+        await response.json();
+        await readPosition();
+        status("Horizonte guardado para la posición utilizada por el proxy.");
+      } catch (error) {
+        $("grid-status").textContent = `No se pudo marcar el horizonte: ${error.message}`;
+        status(`No se pudo marcar el horizonte: ${error.message}`, true);
+      } finally { setBusy(false); }
+    });
+    updateProjectionMode();
+    async function refreshSphericalGrid() {
+      if (!sphericalEnabled || gridUpdating || !$('show-grid').checked || document.hidden ||
+          !$('username').value || !$('password').value || !$('profile').value) return;
+      gridUpdating = true;
+      try { await readPosition(); } catch (error) {
+        $("spherical-grid").hidden = true;
+        $("grid-status").textContent = `No se pudo obtener la posición para la rejilla: ${error.message}`;
+      }
+      finally { gridUpdating = false; }
+    }
+    setInterval(refreshSphericalGrid, 1000);
     async function readPosition() {
+      const requestSequence = ++positionRequestSequence;
       try {
         const response = await check(await fetch("/calibration/status", {
           method: "POST",
@@ -853,7 +1022,10 @@
           body: JSON.stringify(credentials())
         }));
         const position = await response.json();
-        renderPosition(position);
+        if (requestSequence === positionRequestSequence) {
+          renderPosition(position);
+          if (sphericalEnabled) renderSphericalGrid(position);
+        }
         return position;
       } catch (error) {
         $("camera-move-status").textContent = "Estado comunicado por la cámara: consulta fallida.";
@@ -1152,13 +1324,21 @@
         $("stream-status").textContent = `No se pudo abrir el vídeo: ${error.message}`;
       }
     }
-    $("current").addEventListener("playing", () => { $("live-crosshair").hidden = false; if (mseSocket) $("stream-status").textContent = "Vídeo MSE conectado."; });
+    $("current").addEventListener("playing", () => { $("live-crosshair").hidden = !$('spherical-grid').hidden; if (mseSocket) $("stream-status").textContent = "Vídeo MSE conectado."; hud.render(); });
     $("refresh").addEventListener("click", () => {
       connectVideo();
     });
     window.addEventListener("pagehide", () => { ++streamGeneration; closeVideo(); });
     window.addEventListener("pageshow", event => { if (event.persisted) connectVideo(); });
     connectVideo();
+    new ResizeObserver(() => hud.render()).observe($("current"));
+    $("current").addEventListener("pointermove", event => {
+      if ($("spherical-grid").hidden || busy) return;
+      const rect = $("current").getBoundingClientRect();
+      hud.setTarget((event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+      hud.render();
+    });
+    $("current").addEventListener("pointerleave", () => { hud.setTarget(null, null); hud.render(); });
     async function move(x, y, frigateMode = false) {
       if (busy) return;
       setBusy(true);
@@ -1193,6 +1373,7 @@
       const rect = $("current").getBoundingClientRect();
       const x = Math.max(-1, Math.min(1, 2 * (event.clientX - rect.left) / rect.width - 1));
       const y = Math.max(-1, Math.min(1, 1 - 2 * (event.clientY - rect.top) / rect.height));
+      if (!$("spherical-grid").hidden) { hud.setTarget((x + 1) / 2, (1 - y) / 2); hud.render(); }
       move(x, y);
     });
     document.querySelectorAll("[data-x]").forEach(button => button.addEventListener("click", () => {
@@ -1298,10 +1479,14 @@
           pan_units_per_fov: measuredScales.pan.maximum * 1.5 * Math.sign(measuredScales.pan.units_per_fov),
           tilt_units_per_fov: measuredScales.tilt.maximum * 1.5 * Math.sign(measuredScales.tilt.units_per_fov)
         };
+        const position_feedback_scale = {
+          pan_units_per_fov: measuredScales.pan.maximum * Math.sign(measuredScales.pan.units_per_fov),
+          tilt_units_per_fov: measuredScales.tilt.maximum * Math.sign(measuredScales.tilt.units_per_fov)
+        };
         measureStatus("Guardando escalas medidas...");
         const response = await check(await fetch("/calibration/fov-absolute", {
           method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({...credentials(), fov_absolute})
+          body: JSON.stringify({...credentials(), fov_absolute, position_feedback_scale})
         }));
         const saved = await response.json();
         savedScalesChanged = true;
@@ -1393,6 +1578,7 @@
           body: JSON.stringify({yaml: yamlEditor.value, revision: yamlDocument.revision})
         }));
         const file = await response.json();
+        await updateProjectionMode();
         showYaml(file, file.restart_required
           ? "Archivo guardado. Reinicia el proxy para aplicar los ajustes de arranque."
           : "Archivo guardado y configuración aplicada.");
