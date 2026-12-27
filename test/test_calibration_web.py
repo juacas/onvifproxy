@@ -186,6 +186,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 self.call_headers.clear()
                 self.status_positions = [position(*before)] * 3 + [position(*after)] * 3
                 with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                     patch.object(proxy, "remaining_move_time", side_effect=lambda start, duration, now: duration), \
                      patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
                     response = await client.post("/calibration/measure-fov", json={
                         "username": "u", "password": "p", "profile": "p&1",
@@ -415,6 +416,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_full_range_fov_matches_frigate(self):
         with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+             patch.object(proxy, "remaining_move_time", side_effect=lambda start, duration, now: duration), \
              patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
             response = await self.client.post("/calibration/move", json={
                 "username": "u", "password": "p", "profile": "p", "x": -0.92, "y": -0.54,
@@ -437,6 +439,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
                 '<tt:PanTilt x="-0.996" y="0.014"/></t:Translation></t:RelativeMove>'
                 '</s:Body></s:Envelope>')
         with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+             patch.object(proxy, "remaining_move_time", side_effect=lambda start, duration, now: duration), \
              patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
             calibration = await self.client.post("/calibration/move", json={
                 "username": "u", "password": "p", "profile": "p",
@@ -467,6 +470,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         app = proxy.create_camera_app("test", config, onvif_password="p")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
             with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                 patch.object(proxy, "remaining_move_time", side_effect=lambda start, duration, now: duration), \
                  patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
                 result = await client.post("/calibration/move", json={"username": "u", "password": "p",
                                            "x": 1, "y": 0.5, "snapshots": False})
@@ -697,6 +701,7 @@ class WebTests(unittest.IsolatedAsyncioTestCase):
         app = proxy.create_camera_app("test", config)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
             with patch.object(proxy.httpx, "AsyncClient", self.fake), \
+                 patch.object(proxy, "remaining_move_time", side_effect=lambda start, duration, now: duration), \
                  patch.object(proxy.asyncio, "sleep", return_value=None) as sleep:
                 response = await client.post("/calibration/move", json={"username": "u", "password": "p",
                                              "x": 1, "y": 0, "snapshots": False})
