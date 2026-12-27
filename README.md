@@ -258,9 +258,11 @@ If the camera overshoots or undershoots:
 | Command | How the proxy handles it |
 | --- | --- |
 | `ContinuousMove` | Frigate's directional buttons send a pan/tilt velocity and then `Stop`. Without `ptz_limits`, the proxy forwards the request to the camera. With limits, it reads `GetStatus` and uses the signed FOV scales to cap the velocity and the time available before reaching an edge. It sends a pulse of up to 250 ms, shortened by the requested timeout and the available travel, and sends `Stop` at the end. An incoming `Stop` can interrupt the pulse or cancel a move while its position is still being checked. |
-| `RelativeMove` | The proxy accepts normalized PanTilt translations from -1 to 1: a value of 1 moves half the horizontal or vertical field of view. It converts these to FOV fractions and emulates the movement with timed `ContinuousMove` and `Stop` commands. With limits, it checks the current position and reduces each requested displacement before moving. This also affects Frigate autotracking and other ONVIF clients. |
+| `RelativeMove` | The proxy accepts normalized PanTilt translations from -1 to 1: a value of 1 moves half the horizontal or vertical field of view. It converts these to FOV fractions and emulates the movement with timed `ContinuousMove` and `Stop` commands. The response time to `ContinuousMove` counts toward the pulse; if the response arrives after the deadline, `Stop` is sent immediately. Camera startup and stop latency still affect the actual displacement. With limits, it checks the current position and reduces each requested displacement before moving. This also affects Frigate autotracking and other ONVIF clients. |
 | `AbsoluteMove` | With a reference preset configured, the proxy treats the PanTilt target as FOV coordinates and emulates the displacement from the current estimate. If the estimate has no origin, the proxy recalls the preset and waits for `IDLE` first. Cameras using native coordinates receive the request directly, with clamping when PTZ limits are configured. |
 | `GotoPreset` | With limits, the proxy requests `GetPresets` for the supplied profile using the incoming authentication. It forwards the recall if the camera supplies valid coordinates inside the configured range for that preset. The check covers the reported destination. |
+
+After upgrading from a version that waited the full pulse duration after the camera's response, recheck `pan_seconds` and `tilt_seconds`: an earlier calibration may have absorbed that response delay.
 
 When a camera reports native absolute positions and has `fov_absolute`, the
 proxy checks the position before and after each emulated FOV movement. It waits
@@ -493,6 +495,15 @@ pan/tilt position space. Use the same camera and profile for capture and
 playback. Both the bounded relative moves and the bounded manual pulses require
 calibrated scales and reliable `GetStatus` positions.
 
+When limits are configured, the proxy includes them as `PanTiltLimits` in PTZ
+configurations returned by `GetProfile`, `GetProfiles`, `GetConfiguration`,
+`GetConfigurations`, and `GetCompatibleConfigurations`. They replace any
+camera-reported `PanTiltLimits` in those responses; the camera may impose its
+own narrower physical or firmware limits. `GetConfigurationOptions` still
+describes the camera's available coordinate spaces. Configure proxy limits in
+the calibration UI or `cameras.yaml`; ONVIF configuration changes forwarded to
+the camera do not change the proxy's limits.
+
 ### Measuring signed FOV scales
 
 1. Disable autotracking and center the camera. Under **Medición rápida de
@@ -558,6 +569,20 @@ Only one process should write the configuration at a time; stop external edits
 while saving through the UI.
 
 ### MoveStatus in Frigate
+
+For Frigate compatibility, an emulated `RelativeMove` that encounters an upstream
+communication or execution error is acknowledged with `RelativeMoveResponse`
+after a stop is attempted. This response does **not** confirm that the camera
+moved or stopped: consult the proxy warnings for the actual failure. Invalid
+requests, authentication failures and movements rejected by configured limits
+can still return SOAP faults.
+
+If the camera's `GetStatus` is unavailable or invalid, the proxy temporarily
+reports both axes as `MOVING` and omits the position until it can query the camera
+again. When a reference-based position estimate is unknown, the proxy omits
+PanTilt coordinates from a valid status response; recall the configured reference
+preset to restore the estimate. Position-dependent controls remain unavailable
+until the reference is restored.
 
 Frigate autotracking checks that `GetServiceCapabilities` advertises
 `MoveStatus` and polls `GetStatus` for valid `MOVING` and `IDLE` states.

@@ -572,6 +572,10 @@ async def request_upstream_with_retry(client, cam_name, url, method, content, he
         return await request_upstream(client, cam_name, url, method, content, headers)
 
 
+def remaining_move_time(started, duration, now):
+    return max(0.0, started + duration - now)
+
+
 def log_proxy_response(cam_name: str, status_code: int, body: bytes | str):
     operation = get_soap_operation(body)
     operation_label = f" operación={operation}" if operation else ""
@@ -722,6 +726,53 @@ def normalize_ptz_response(xml_text: str, operation: str) -> str:
         return doc.toxml() if changed else xml_text
 
 
+def advertise_ptz_limits(xml_text: str, operation: str, limits: dict) -> str:
+    """Publish the proxy's generic absolute-position limits on PTZ configurations."""
+    try:
+        doc = minidom.parseString(xml_text)
+    except ExpatError:
+        return xml_text
+    with doc:
+        response_ns = MEDIA_NS if operation in ("GetProfile", "GetProfiles") else PTZ_NS
+        responses = doc.getElementsByTagNameNS(response_ns, f"{operation}Response")
+        changed = False
+        for response in responses:
+            if operation in ("GetProfile", "GetProfiles"):
+                profile_name = "Profile" if operation == "GetProfile" else "Profiles"
+                profiles = [node for node in response.childNodes
+                            if node.namespaceURI == MEDIA_NS and node.localName == profile_name]
+                configs = [node for profile in profiles for node in profile.childNodes
+                           if node.namespaceURI == SCHEMA_NS and node.localName == "PTZConfiguration"]
+            else:
+                configs = [node for node in response.childNodes
+                           if node.namespaceURI == PTZ_NS and node.localName == "PTZConfiguration"]
+            for config in configs:
+                for child in list(config.childNodes):
+                    if child.namespaceURI == SCHEMA_NS and child.localName == "PanTiltLimits":
+                        config.removeChild(child)
+                element = doc.createElementNS(SCHEMA_NS, "tt:PanTiltLimits")
+                element.setAttribute("xmlns:tt", SCHEMA_NS)
+                range_element = doc.createElementNS(SCHEMA_NS, "tt:Range")
+                element.appendChild(range_element)
+                uri = doc.createElementNS(SCHEMA_NS, "tt:URI")
+                uri.appendChild(doc.createTextNode(PAN_TILT_POSITION_SPACE))
+                range_element.appendChild(uri)
+                for axis, low, high in (("XRange", "pan_min", "pan_max"),
+                                         ("YRange", "tilt_min", "tilt_max")):
+                    bounds = doc.createElementNS(SCHEMA_NS, f"tt:{axis}")
+                    for label, value in (("Min", limits[low]), ("Max", limits[high])):
+                        bound = doc.createElementNS(SCHEMA_NS, f"tt:{label}")
+                        bound.appendChild(doc.createTextNode(str(value)))
+                        bounds.appendChild(bound)
+                    range_element.appendChild(bounds)
+                following = next((node for node in config.childNodes
+                                  if node.namespaceURI == SCHEMA_NS
+                                  and node.localName in ("ZoomLimits", "Extension")), None)
+                config.insertBefore(element, following)
+                changed = True
+        return doc.toxml() if changed else xml_text
+
+
 def rewrite_service_xaddrs(xml_text: str, proxy_host: str) -> str:
     pattern = r"(<(?:[\w.-]+:)?XAddr\b[^>]*>)(.*?)(</(?:[\w.-]+:)?XAddr\s*>)"
 
@@ -846,6 +897,23 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     grid_cache = {"key": None, "value": None}
     onvif_port = cfg.get("onvif_port", 2020)
     tapo_base_url = f"http://{cfg['ip']}:{onvif_port}"
+
+    def unavailable_status(body):
+        # An unknown motor state must not be presented as stopped. Frigate can
+        # poll until the camera responds, without losing its ONVIF queue.
+        try:
+            namespace = ET.fromstring(body).tag.split("}", 1)[0].lstrip("{")
+        except ET.ParseError:
+            namespace = SOAP_NS
+        if namespace not in (SOAP_NS, SOAP11_NS):
+            namespace = SOAP_NS
+        xml = (f'<s:Envelope xmlns:s="{namespace}" xmlns:t="{PTZ_NS}" xmlns:tt="{SCHEMA_NS}">'
+               '<s:Body><t:GetStatusResponse><t:PTZStatus><tt:MoveStatus>'
+               '<tt:PanTilt>MOVING</tt:PanTilt><tt:Zoom>MOVING</tt:Zoom>'
+               '</tt:MoveStatus></t:PTZStatus></t:GetStatusResponse></s:Body></s:Envelope>')
+        logger.warning("[%s] GetStatus no disponible; se informa estado de movimiento desconocido como MOVING", cam_name)
+        log_proxy_response(cam_name, 200, xml)
+        return Response(content=xml, media_type="text/xml" if namespace == SOAP11_NS else "application/soap+xml")
 
     def spherical_position(model, native_position):
         if model["position_source"] == "native":
@@ -1064,7 +1132,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 if estimate is not None:
                     estimate.start(vx, vy, started, duration, cfg)
                 if interruption is None:
-                    await asyncio.sleep(duration)
+                    await asyncio.sleep(remaining_move_time(started, duration, loop.time()))
                     completed = True
                 else:
                     try:
@@ -2514,9 +2582,14 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                         type(exc).__name__,
                         str(exc),
                     )
-                    return soap_fault_response(
-                        cam_name, "The ONVIF camera could not complete the PTZ move."
-                    )
+                    if operation != "RelativeMove":
+                        return soap_fault_response(
+                            cam_name, "The ONVIF camera could not complete the PTZ move."
+                        )
+                    # A RelativeMove response acknowledges processing, not a verified
+                    # displacement. Keep the client's tracking queue alive; the
+                    # original failure and any uncertain position remain recorded.
+                    logger.warning("[%s] RelativeMove no confirmado; se devuelve respuesta compatible con autotracking", cam_name)
                 response_xml = RELATIVE_MOVE_RESPONSE
                 if estimated_absolute:
                     response_xml = (f'<s:Envelope xmlns:s="{soap_namespace}" xmlns:t="{PTZ_NS}"><s:Body>'
@@ -2544,6 +2617,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     type(exc).__name__,
                     str(exc),
                 )
+                if operation == "GetStatus":
+                    return unavailable_status(body)
                 if request.method == "POST":
                     return soap_fault_response(
                         cam_name, "The ONVIF camera did not return a response."
@@ -2558,6 +2633,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     cam_name,
                     resp.status_code,
                 )
+                if operation == "GetStatus":
+                    return unavailable_status(body)
                 return soap_fault_response(
                     cam_name, "The ONVIF camera returned an invalid SOAP response."
                 )
@@ -2565,6 +2642,8 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             resp_text = resp.text
             status_operation = operation in (*guarded_operations, "GetStatus", "Stop")
             confirmed = resp.is_success and status_operation and get_soap_operation(resp.content) == f"{operation}Response"
+            if operation == "GetStatus" and not confirmed:
+                return unavailable_status(body)
             if estimate is not None and resp.is_success:
                 if operation == "GetProfiles" and get_soap_operation(resp.content) == "GetProfilesResponse":
                     for profile in ET.fromstring(resp.content).findall(f".//{{{MEDIA_NS}}}Profiles"):
@@ -2656,8 +2735,18 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 if estimate is not None:
                     position = estimate.at(asyncio.get_running_loop().time())
                     if position is None:
-                        return soap_fault_response(cam_name, f"Referencie la posición PTZ con el preset {reference_preset}.")
-                    update_estimated_position(root, position)
+                        # The native position is not in the advertised reference
+                        # space. Omit it rather than report fabricated coordinates.
+                        status = root.find(f".//{{{PTZ_NS}}}GetStatusResponse/{{{PTZ_NS}}}PTZStatus")
+                        if status is not None:
+                            native_position = status.find(f"{{{SCHEMA_NS}}}Position")
+                            if native_position is not None:
+                                pan_tilt = native_position.find(f"{{{SCHEMA_NS}}}PanTilt")
+                                if pan_tilt is not None:
+                                    native_position.remove(pan_tilt)
+                        logger.warning("[%s] Posición estimada desconocida; vuelve al preset %s para recuperarla", cam_name, reference_preset)
+                    else:
+                        update_estimated_position(root, position)
                 else:
                     try:
                         position = parse_position(root)
@@ -2683,6 +2772,13 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
 
             if resp.is_success and operation in ("GetProfiles", "GetConfigurationOptions"):
                 resp_text = normalize_ptz_response(resp_text, operation)
+
+            if (resp.is_success and operation in ("GetProfile", "GetProfiles", "GetConfiguration", "GetConfigurations",
+                                                   "GetCompatibleConfigurations")
+                    and get_soap_operation(resp.content) == f"{operation}Response"):
+                limits = configured_limits(cfg)
+                if limits is not None:
+                    resp_text = advertise_ptz_limits(resp_text, operation, limits)
 
             log_proxy_response(cam_name, resp.status_code, resp_text)
             return Response(
