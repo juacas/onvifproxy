@@ -327,6 +327,15 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
                     durations.extend(call.args[0] for call in sleep.call_args_list)
         return response, requests
 
+    async def test_relative_move_too_small_after_limiting_is_acknowledged_without_motion(self):
+        for sequential in (True, False):
+            with self.subTest(sequential=sequential):
+                response, requests = await self.perform_limited_request(
+                    RELATIVE_MOVE, [(-0.499, -0.499)], sequential=sequential)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(proxy.get_soap_operation(response.content), "RelativeMoveResponse")
+                self.assertEqual(requests, ["GetStatus"])
+
     async def test_c210_saturates_each_axis_before_timed_movement(self):
         bounds = {"pan_min": -0.021084, "pan_max": 0.391615,
                   "tilt_min": -1.0, "tilt_max": -0.742643}

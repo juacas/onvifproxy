@@ -132,6 +132,10 @@ class LimitError(Exception):
     pass
 
 
+class MovementTooSmall(LimitError):
+    pass
+
+
 def validate_limits(limits):
     keys = ("pan_min", "pan_max", "tilt_min", "tilt_max")
     if not isinstance(limits, dict) or set(limits) != set(keys):
@@ -1362,7 +1366,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 moves = [(vx, vy, duration)] if duration else []
             if not moves:
                 if limited_axes:
-                    raise LimitError("El desplazamiento permitido es demasiado pequeño para el motor.")
+                    raise MovementTooSmall("El desplazamiento permitido es demasiado pequeño para el motor.")
                 return set()
 
             feedback = (estimate is None and not absolute and cfg.get("position_feedback", True)
@@ -2570,6 +2574,11 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                         raise LimitError("La cámara está ocupada.")
                     if limited_axes:
                         logger.info("[%s] FOV limitado en: %s", cam_name, ", ".join(sorted(limited_axes)))
+                except MovementTooSmall as exc:
+                    if operation != "RelativeMove":
+                        logger.warning("[%s] %s rechazado: %s", cam_name, operation, str(exc))
+                        return soap_fault_response(cam_name, f"PTZ move rejected: {exc}")
+                    logger.info("[%s] RelativeMove sin movimiento: %s", cam_name, str(exc))
                 except LimitError as exc:
                     logger.warning("[%s] %s rechazado: %s", cam_name, operation, str(exc))
                     return soap_fault_response(cam_name, f"PTZ move rejected: {exc}")
