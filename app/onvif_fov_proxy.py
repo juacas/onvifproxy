@@ -79,7 +79,7 @@ PTZ_SPACES_ORDER = (
 MAX_MANUAL_PULSE_SECONDS = 0.25
 FRIGATE_ARROW_SPEED = 0.5
 RETRYABLE_INITIALIZATION_OPERATIONS = {
-    "GetCapabilities", "GetServices", "GetDeviceInformation", "GetProfiles",
+    "GetCapabilities", "GetServices", "GetDeviceInformation", "GetProfiles", "GetVideoSources",
     "GetServiceCapabilities", "GetConfigurations", "GetConfigurationOptions",
     "GetNodes", "GetPresets", "GetStatus",
 }
@@ -133,6 +133,10 @@ class LimitError(Exception):
 
 
 class MovementTooSmall(LimitError):
+    pass
+
+
+class MovementAtLimit(LimitError):
     pass
 
 
@@ -268,6 +272,8 @@ def validate_config_document(content):
                 raise ValueError("sequential_axes debe ser booleano.")
             if "position_feedback" in cfg and not isinstance(cfg["position_feedback"], bool):
                 raise ValueError("position_feedback debe ser booleano.")
+            if "suppress_onvif_runtime_errors" in cfg and type(cfg["suppress_onvif_runtime_errors"]) is not bool:
+                raise ValueError("suppress_onvif_runtime_errors debe ser booleano.")
             if "position_reference_preset" in cfg:
                 reference = cfg["position_reference_preset"]
                 if not isinstance(reference, str) or not reference.strip():
@@ -629,6 +635,9 @@ def load_config() -> dict:
     cameras = data.get("cameras", {})
     if not cameras:
         raise ValueError("No hay cámaras definidas bajo la clave 'cameras' en cameras.yaml")
+    for name, cfg in cameras.items():
+        if "suppress_onvif_runtime_errors" in cfg and type(cfg["suppress_onvif_runtime_errors"]) is not bool:
+            raise ValueError(f"{name}: suppress_onvif_runtime_errors debe ser booleano.")
     return cameras
 
 
@@ -901,6 +910,27 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
     grid_cache = {"key": None, "value": None}
     onvif_port = cfg.get("onvif_port", 2020)
     tapo_base_url = f"http://{cfg['ip']}:{onvif_port}"
+    suppress_runtime_errors = cfg.get("suppress_onvif_runtime_errors", False) is True
+
+    def runtime_acknowledgement(operation, body, reason):
+        # Only acknowledge ONVIF PTZ commands with known response schemas. A
+        # response means the request was processed, not that motion succeeded.
+        allowed = {"RelativeMove", "AbsoluteMove", "ContinuousMove", "Stop", "GotoPreset",
+                   "GotoHomePosition", "GeoMove"}
+        if not suppress_runtime_errors or operation not in allowed:
+            return None
+        try:
+            root = ET.fromstring(body)
+            namespace = root.tag.removeprefix("{").removesuffix("}Envelope")
+            if namespace not in (SOAP_NS, SOAP11_NS) or root.find(f"./{{{namespace}}}Body/{{{PTZ_NS}}}{operation}") is None:
+                return None
+        except ET.ParseError:
+            return None
+        logger.warning("[%s] %s no confirmado (%s); respuesta de compatibilidad sin garantizar movimiento", cam_name, operation, reason)
+        xml = (f'<s:Envelope xmlns:s="{namespace}" xmlns:t="{PTZ_NS}"><s:Body>'
+               f'<t:{operation}Response/></s:Body></s:Envelope>')
+        log_proxy_response(cam_name, 200, xml)
+        return Response(content=xml, media_type="text/xml" if namespace == SOAP11_NS else "application/soap+xml")
 
     def unavailable_status(body):
         # An unknown motor state must not be presented as stopped. Frigate can
@@ -1352,7 +1382,7 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                     limited_axes.add("tilt")
                 dx, dy = bounded_dx, bounded_dy
                 if not dx and not dy:
-                    raise LimitError("Se alcanzó un límite PTZ; no se envió ninguna orden nueva.")
+                    raise MovementAtLimit("Se alcanzó un límite PTZ; no se envió ninguna orden nueva.")
             if spherical or cfg.get("sequential_axes", False):
                 moves = calculate_sequential_fov_moves(dx, dy, cfg)
             else:
@@ -2510,6 +2540,10 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                             logger.info("[%s] Destino AbsoluteMove ajustado a los límites PTZ", cam_name)
             except (LimitError, ET.ParseError, KeyError, ValueError) as exc:
                 logger.warning("[%s] Movimiento ONVIF rechazado: %s", cam_name, str(exc))
+                if isinstance(exc, LimitError):
+                    acknowledgement = runtime_acknowledgement(operation, body, str(exc))
+                    if acknowledgement is not None:
+                        return acknowledgement
                 reason = (
                     f"PTZ move rejected: {exc}" if operation in ("ContinuousMove", "GotoPreset") and isinstance(exc, LimitError)
                     else "PTZ move rejected by configured limits."
@@ -2574,13 +2608,19 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                         raise LimitError("La cámara está ocupada.")
                     if limited_axes:
                         logger.info("[%s] FOV limitado en: %s", cam_name, ", ".join(sorted(limited_axes)))
-                except MovementTooSmall as exc:
+                except (MovementTooSmall, MovementAtLimit) as exc:
                     if operation != "RelativeMove":
                         logger.warning("[%s] %s rechazado: %s", cam_name, operation, str(exc))
+                        acknowledgement = runtime_acknowledgement(operation, body, str(exc))
+                        if acknowledgement is not None:
+                            return acknowledgement
                         return soap_fault_response(cam_name, f"PTZ move rejected: {exc}")
                     logger.info("[%s] RelativeMove sin movimiento: %s", cam_name, str(exc))
                 except LimitError as exc:
                     logger.warning("[%s] %s rechazado: %s", cam_name, operation, str(exc))
+                    acknowledgement = runtime_acknowledgement(operation, body, str(exc))
+                    if acknowledgement is not None:
+                        return acknowledgement
                     return soap_fault_response(cam_name, f"PTZ move rejected: {exc}")
                 except (ET.ParseError, KeyError, TypeError, ValueError):
                     return soap_fault_response(cam_name, "La petición de movimiento no es válida.")
@@ -2591,6 +2631,9 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                         type(exc).__name__,
                         str(exc),
                     )
+                    acknowledgement = runtime_acknowledgement(operation, body, type(exc).__name__)
+                    if acknowledgement is not None:
+                        return acknowledgement
                     if operation != "RelativeMove":
                         return soap_fault_response(
                             cam_name, "The ONVIF camera could not complete the PTZ move."
@@ -2628,6 +2671,9 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 )
                 if operation == "GetStatus":
                     return unavailable_status(body)
+                acknowledgement = runtime_acknowledgement(operation, body, type(exc).__name__)
+                if acknowledgement is not None:
+                    return acknowledgement
                 if request.method == "POST":
                     return soap_fault_response(
                         cam_name, "The ONVIF camera did not return a response."
@@ -2644,6 +2690,9 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
                 )
                 if operation == "GetStatus":
                     return unavailable_status(body)
+                acknowledgement = runtime_acknowledgement(operation, body, "respuesta SOAP inválida")
+                if acknowledgement is not None:
+                    return acknowledgement
                 return soap_fault_response(
                     cam_name, "The ONVIF camera returned an invalid SOAP response."
                 )
@@ -2653,6 +2702,12 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
             confirmed = resp.is_success and status_operation and get_soap_operation(resp.content) == f"{operation}Response"
             if operation == "GetStatus" and not confirmed:
                 return unavailable_status(body)
+            if operation in guarded_operations + ("Stop",) and not confirmed:
+                if estimate is not None:
+                    estimate.invalidate()
+                acknowledgement = runtime_acknowledgement(operation, body, "respuesta ONVIF no confirmada")
+                if acknowledgement is not None:
+                    return acknowledgement
             if estimate is not None and resp.is_success:
                 if operation == "GetProfiles" and get_soap_operation(resp.content) == "GetProfilesResponse":
                     for profile in ET.fromstring(resp.content).findall(f".//{{{MEDIA_NS}}}Profiles"):
@@ -2801,15 +2856,34 @@ def create_camera_app(cam_name: str, cfg: dict, *, running_cameras=None, camera_
 
 async def check_camera_connectivity(name, cfg, timeout=3.0):
     host, port = cfg["ip"], cfg.get("onvif_port", 2020)
-    try:
-        _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=timeout)
-        writer.close()
-        await writer.wait_closed()
-    except (OSError, asyncio.TimeoutError) as exc:
-        logger.warning("[%s] Cámara inaccesible al arrancar (%s:%s): %s", name, host, port, exc or "tiempo agotado")
-        return False
-    logger.info("[%s] Conexión TCP a cámara disponible (%s:%s)", name, host, port)
-    return True
+    async def probe():
+        addresses = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        if not addresses:
+            raise OSError("la resolución no devolvió direcciones")
+        logger.info("[%s] Nombre %s resuelto: %s", name, host,
+                    ", ".join(dict.fromkeys(item[4][0] for item in addresses)))
+        last_error = None
+        for family, _, _, _, address in addresses:
+            try:
+                _, writer = await asyncio.open_connection(address[0], address[1], family=family)
+                writer.close()
+                await writer.wait_closed()
+                return
+            except OSError as exc:
+                last_error = exc
+        raise last_error or OSError("ninguna dirección accesible")
+
+    for attempt in range(2):
+        try:
+            await asyncio.wait_for(probe(), timeout=timeout)
+            logger.info("[%s] Conexión TCP a cámara disponible (%s:%s)", name, host, port)
+            return True
+        except (OSError, asyncio.TimeoutError) as exc:
+            logger.warning("[%s] Cámara inaccesible al arrancar (%s:%s, intento %s/2): %s",
+                           name, host, port, attempt + 1, str(exc) or "tiempo agotado")
+            if attempt == 0:
+                await asyncio.sleep(0.5)
+    return False
 
 
 async def main():

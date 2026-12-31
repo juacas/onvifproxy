@@ -1,5 +1,6 @@
 cameras:
   nomi:
+    suppress_onvif_runtime_errors: true
     camera_model: imou
     proxy_port: 8801
     ip: "nomi.local"      # IP de tu Tapo C211
@@ -35,6 +36,7 @@ cameras:
       grid_tilt_zero_position: 0.8
       grid_tilt_degrees_per_unit: 37.0
   c211:
+    suppress_onvif_runtime_errors: true
     proxy_port: 8211
     ip: "c211.local"      # IP de tu Tapo C211
     onvif_port: 2020
@@ -56,6 +58,7 @@ cameras:
       tilt_min: -0.055276
       tilt_max: 1.0
   c210:
+    suppress_onvif_runtime_errors: true
     proxy_port: 8210
     ip: "c210.local"      # Ajusta a la IP real de tu Tapo C210
     onvif_port: 2020

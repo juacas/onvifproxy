@@ -421,7 +421,8 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         bounds = {"pan_min": -0.021084, "pan_max": 0.391615,
                   "tilt_min": -1.0, "tilt_max": -0.742643}
         response, requests = await self.perform_limited_request(RELATIVE_MOVE, [(-1, -1)], limits=bounds)
-        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(proxy.get_soap_operation(response.content), "RelativeMoveResponse")
         self.assertEqual(requests, ["GetStatus"])
         bodies, durations = [], []
         inward = RELATIVE_MOVE.replace('x="-0.1" y="-0.5"', 'x="0.1" y="0"')
@@ -455,13 +456,20 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
             self.assertLess(float(velocity.get("x")), 0)
             self.assertEqual(float(velocity.get("y")), 0)
 
-    async def test_both_fixed_axes_reject_motion(self):
+    async def test_both_fixed_axes_acknowledge_without_motion(self):
         response, requests = await self.perform_limited_request(
             RELATIVE_MOVE, [(0, 0)],
             limits={"pan_min": 0, "pan_max": 0, "tilt_min": 0, "tilt_max": 0},
         )
-        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(proxy.get_soap_operation(response.content), "RelativeMoveResponse")
         self.assertNotIn("ContinuousMove", requests)
+
+    async def test_relative_move_at_limits_is_acknowledged_without_motion(self):
+        response, requests = await self.perform_limited_request(RELATIVE_MOVE, [(-0.5, -0.5)])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(proxy.get_soap_operation(response.content), "RelativeMoveResponse")
+        self.assertEqual(requests, ["GetStatus"])
 
     async def test_fov_rejects_missing_or_invalid_calibration(self):
         for scale in ({}, {"pan_units_per_fov": 0, "tilt_units_per_fov": 1},
@@ -490,6 +498,41 @@ class ProxyMoveTests(unittest.IsolatedAsyncioTestCase):
         response, requests = await self.perform_limited_request(RELATIVE_MOVE, ["hang"])
         self.assertEqual(response.status_code, 502)
         self.assertEqual(requests, ["GetStatus"])
+
+    async def test_runtime_suppression_acknowledges_timed_out_position_without_motion(self):
+        response, requests = await self.perform_limited_request(
+            RELATIVE_MOVE, ["hang"], motion_config={"suppress_onvif_runtime_errors": True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(proxy.get_soap_operation(response.content), "RelativeMoveResponse")
+        self.assertEqual(requests, ["GetStatus"])
+
+    async def test_runtime_suppression_handles_stop_failure_but_not_discovery_failure(self):
+        app = proxy.create_camera_app("test", {"ip": "camera", "proxy_port": 8210,
+                                               "suppress_onvif_runtime_errors": True})
+        def soap(operation):
+            return (f'<s:Envelope xmlns:s="{SOAP}" xmlns:t="{PTZ}"><s:Body>'
+                    f'<t:{operation}><t:ProfileToken>profile_1</t:ProfileToken></t:{operation}>'
+                    '</s:Body></s:Envelope>')
+        with patch.object(proxy, "request_upstream", side_effect=httpx.ConnectError("offline")), \
+             patch.object(proxy.asyncio, "sleep", return_value=None):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+                stop = await client.post("/onvif/service", content=soap("Stop"))
+                profiles = await client.post("/onvif/service", content=soap("GetProfiles"))
+        self.assertEqual(stop.status_code, 200)
+        self.assertEqual(proxy.get_soap_operation(stop.content), "StopResponse")
+        self.assertEqual(profiles.status_code, 502)
+
+    async def test_runtime_suppression_acknowledges_camera_soap_fault(self):
+        app = proxy.create_camera_app("test", {"ip": "camera", "proxy_port": 8210,
+                                               "suppress_onvif_runtime_errors": True})
+        fault = f'<s:Envelope xmlns:s="{SOAP}"><s:Body><s:Fault/></s:Body></s:Envelope>'
+        async def upstream(client, name, url, method, content, headers):
+            return httpx.Response(500, request=httpx.Request(method, url), content=fault)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://proxy") as client:
+            with patch.object(proxy, "request_upstream", side_effect=upstream):
+                response = await client.post("/onvif/service", content=GOTO_PRESET)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(proxy.get_soap_operation(response.content), "GotoPresetResponse")
 
     async def test_fov_stops_and_acknowledges_move_fault(self):
         response, requests = await self.perform_limited_request(RELATIVE_MOVE, [(0, 0)], failed_operation="ContinuousMove")

@@ -570,12 +570,26 @@ while saving through the UI.
 
 ### MoveStatus in Frigate
 
+Set `suppress_onvif_runtime_errors: true` on a camera to acknowledge failed
+runtime PTZ commands to ONVIF clients with an operation-specific success response.
+The proxy logs the underlying error; the response does not confirm that a move,
+stop, or preset recall succeeded. It never bypasses PTZ limits or sends a move
+when its position check fails. Status falls back to `MOVING` while the camera is
+unreachable. This mode does not synthesize discovery/configuration data or mask
+malformed XML; those can still return errors. It applies to RelativeMove,
+AbsoluteMove, ContinuousMove, Stop, GotoPreset, GotoHomePosition, GeoMove, and GetStatus. Existing fallback
+behavior for RelativeMove and GetStatus also applies when the flag is omitted.
+Restart the proxy after changing the flag. On startup it resolves each camera
+host and checks TCP connectivity, with one retry; a failed check is logged and
+does not prevent startup.
+
 For Frigate compatibility, an emulated `RelativeMove` that encounters an upstream
 communication or execution error is acknowledged with `RelativeMoveResponse`
 after a stop is attempted. This response does **not** confirm that the camera
-moved or stopped: consult the proxy warnings for the actual failure. Invalid
-requests, authentication failures and movements rejected by configured limits
-can still return SOAP faults.
+moved or stopped: consult the proxy warnings for the actual failure. A relative
+move fully blocked by PTZ limits, or too small after limiting, is acknowledged
+without sending any movement. Invalid requests, authentication failures and
+other rejected movements can still return SOAP faults.
 
 If the camera's `GetStatus` is unavailable or invalid, the proxy temporarily
 reports both axes as `MOVING` and omits the position until it can query the camera
@@ -737,6 +751,7 @@ cameras:
 
     # Movement Behavior
     sequential_axes: false       # true = pan then tilt
+    suppress_onvif_runtime_errors: false  # true = acknowledge unconfirmed runtime PTZ commands
     # position_reference_preset: pos1  # Optional for unreliable native positions
 
     # Optional: Web Calibration Interface

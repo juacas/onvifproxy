@@ -12,6 +12,20 @@ def soap(operation):
 
 
 class UpstreamRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_video_sources_dns_failure_is_retried(self):
+        response = httpx.Response(200, content=soap("GetVideoSourcesResponse"))
+        client = AsyncMock()
+        client.request.side_effect = [httpx.ConnectError("DNS unavailable"), response]
+        request = (f'<s:Envelope xmlns:s="{proxy.SOAP_NS}" '
+                   'xmlns:trt="http://www.onvif.org/ver10/media/wsdl">'
+                   '<s:Body><trt:GetVideoSources/></s:Body></s:Envelope>').encode()
+        with patch.object(proxy.asyncio, "sleep", new_callable=AsyncMock) as sleep:
+            result = await proxy.request_upstream_with_retry(
+                client, "camera", "http://camera/onvif/media_service", "POST", request, {})
+        self.assertIs(result, response)
+        self.assertEqual(client.request.await_count, 2)
+        sleep.assert_awaited_once_with(0.2)
+
     async def test_initialization_connection_error_is_retried(self):
         response = httpx.Response(200, content=soap("GetConfigurationOptionsResponse"))
         client = AsyncMock()
